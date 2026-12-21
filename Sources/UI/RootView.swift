@@ -49,6 +49,8 @@ public struct RootView: View {
     @State private var mapCenter: CLLocationCoordinate2D?
     /// 精确选点：地图中心十字准星对准哪里就选哪里
     @State private var isPreciselyPicking = false
+    /// 顶部错误条被手动收起的那一条（同一句话不再重复弹）
+    @State private var dismissedError: String?
 
     private enum DockPosition: Int {
         case collapsed, medium, expanded
@@ -82,6 +84,11 @@ public struct RootView: View {
         }
         .sheet(isPresented: $vm.showStatusSheet) { statusSheet }
         .sheet(isPresented: $vm.showLoopbackSheet) { loopbackSheet }
+        .onChange(of: vm.session.state) { _, newState in
+            // 离开失败态就允许下一次错误重新弹条
+            if case .failed = newState { return }
+            dismissedError = nil
+        }
     }
 
     // MARK: 地图
@@ -187,8 +194,58 @@ public struct RootView: View {
             .frame(maxWidth: 592)
             .frame(maxWidth: .infinity, alignment: .top)
 
+            // 对齐 WrapPin 的 sessionOverlays：失败时在顶部飘一条玻璃错误条，
+            // 不用点开「连接状态」也能看到原因。
+            if let message = errorBannerMessage {
+                errorBanner(message)
+                    .padding(.top, 8)
+            }
+
             Spacer(minLength: 0)
         }
+    }
+
+    private var errorBannerMessage: String? {
+        guard case .failed(let message) = vm.session.state else { return nil }
+        guard message != dismissedError else { return nil }
+        return message
+    }
+
+    private func errorBanner(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 14))
+                .foregroundStyle(.orange)
+
+            Text(message)
+                .font(.footnote)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                    dismissedError = message
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("收起错误提示")
+        }
+        .padding(14)
+        .liquidGlassSurface(
+            in: RoundedRectangle(cornerRadius: 18, style: .continuous),
+            tint: .orange
+        )
+        .frame(maxWidth: 592)
+        .padding(.horizontal, 16)
+        .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+        .accessibilityElement(children: .combine)
     }
 
     private var searchBar: some View {
