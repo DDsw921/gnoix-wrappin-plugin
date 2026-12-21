@@ -57,6 +57,8 @@ public final class WrapPinViewModel: ObservableObject {
     @Published public var showStatusSheet = false
     @Published public var pairingRecord: PairingRecord?
     @Published public var diagnostics: String = ""
+    /// 上一次运行是否死在连接过程中（崩溃后重开 App 时能提示死在哪一步）。
+    @Published public var previousCrash: String? = TraceLog.crashedMidway
     @Published public var keepAliveEnabled: Bool
 
     private var cancellables: Set<AnyCancellable> = []
@@ -401,6 +403,7 @@ public final class WrapPinViewModel: ObservableObject {
         lines.append("62078：\(lockdown.ok ? "可达" : lockdown.reason)")
         lines.append("会话状态：\(session.state.label)")
         if let error = session.lastError { lines.append("最近错误：\(error)") }
+        lines.append("上次连接步骤：\(TraceLog.lastLine ?? "无")")
 
         diagnostics = lines.joined(separator: "\n")
     }

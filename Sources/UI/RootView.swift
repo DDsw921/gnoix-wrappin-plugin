@@ -7,7 +7,8 @@
 //    第 2 行  「● 已就绪 ›」状态胶囊（配对入口在这里面）+ 路线 / 收藏 / 设置 三个圆按钮
 //    地图     系统蓝点（真实位置）+ 选中点红针 + 模拟位置圆点
 //    右侧     回到当前位置 / 回到选中点（白底蓝箭头）
-//    底部     日志（可展开滑动）+ 提示卡 / 区域内容框
+//    底部     提示卡 / 区域内容框（日志只在「已就绪」面板里，首页不常驻）
+//    路线     点曲线图标后切换成「自定义路线」模式：顶部返回 + 标题，底部路线卡片
 //
 //  进入页面会默认定位一次，把地图落到自己当前位置。
 //
@@ -22,7 +23,6 @@ public struct RootView: View {
 
     @State private var showSearchResults = false
     @State private var didCopyCoordinate = false
-    @State private var showLog = false
     /// 路线模式：点「地图选点」后为 true，提示可以在地图上取点。
     @State private var routePicking = false
 
@@ -161,8 +161,6 @@ public struct RootView: View {
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             } else {
-                logSection
-
                 if let place = vm.selectedPlace {
                     selectionSheet(place)
                 } else {
@@ -174,7 +172,6 @@ public struct RootView: View {
         .padding(.top, 4)
         .padding(.bottom, 10)
         .animation(.spring(response: 0.34, dampingFraction: 0.82), value: vm.selectedPlace?.id)
-        .animation(.spring(response: 0.34, dampingFraction: 0.82), value: showLog)
         .animation(.spring(response: 0.34, dampingFraction: 0.85), value: vm.showRoutePanel)
         .animation(.spring(response: 0.3, dampingFraction: 0.85), value: routePicking)
     }
@@ -361,57 +358,6 @@ public struct RootView: View {
         }
     }
 
-    // MARK: 底部日志
-
-    private var logSection: some View {
-        VStack(spacing: 6) {
-            Button {
-                withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
-                    showLog.toggle()
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "text.alignleft")
-                        .font(.system(size: 11, weight: .semibold))
-                    Text("日志")
-                        .font(.system(size: 13, weight: .medium))
-                    Spacer(minLength: 0)
-                    Image(systemName: showLog ? "chevron.down" : "chevron.up")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 12)
-                .frame(height: 34)
-                .frame(maxWidth: .infinity)
-                .glassCapsule()
-            }
-            .buttonStyle(PressableButtonStyle())
-
-            if showLog {
-                logBox
-                    .transition(.asymmetric(
-                        insertion: .scale(scale: 0.96, anchor: .bottom).combined(with: .opacity),
-                        removal: .scale(scale: 0.96, anchor: .bottom).combined(with: .opacity)
-                    ))
-            }
-        }
-    }
-
-    /// 只读文本框：可上下滑动查看、可长按选中复制，但改不了内容。
-    private var logBox: some View {
-        TextEditor(text: Binding(
-            get: { vm.diagnostics.isEmpty ? "点「已就绪」可刷新诊断。" : vm.diagnostics },
-            set: { _ in }
-        ))
-        .font(.system(size: 11.5, design: .monospaced))
-        .foregroundStyle(.secondary)
-        .scrollContentBackground(.hidden)
-        .frame(height: 150)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
-        .glassRounded(16)
-    }
-
     // MARK: 底部：提示 / 区域内容框
 
     private var hintCard: some View {
@@ -578,10 +524,23 @@ public struct RootView: View {
 
     // MARK: 连接状态
 
-    /// 「已就绪」点开后的面板：配对文件入口 + 诊断日志。
+    /// 「已就绪」点开后的面板：配对文件入口 + 诊断日志 + 上次连接的步骤轨迹。
     private var statusSheet: some View {
         NavigationStack {
             List {
+                if let crash = vm.previousCrash {
+                    Section {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label("上次连接中途退出", systemImage: "exclamationmark.triangle.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.red)
+                            Text("宿主进程在下面这一步中断了：\n\(crash)")
+                                .font(.system(size: 12, design: .monospaced))
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+
                 Section("配对文件") {
                     if let record = vm.pairingRecord {
                         LabeledContent("设备标识", value: record.summary)
@@ -604,6 +563,23 @@ public struct RootView: View {
                     Text(vm.diagnostics.isEmpty ? "正在检查…" : vm.diagnostics)
                         .font(.system(size: 12, design: .monospaced))
                         .textSelection(.enabled)
+                }
+
+                Section {
+                    Text(TraceLog.text)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                } header: {
+                    HStack {
+                        Text("连接步骤轨迹")
+                        Spacer()
+                        Button("清空") {
+                            TraceLog.clear()
+                            vm.previousCrash = nil
+                        }
+                        .font(.system(size: 12))
+                    }
                 }
             }
             .navigationTitle("连接状态")

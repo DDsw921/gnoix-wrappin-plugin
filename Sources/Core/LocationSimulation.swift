@@ -48,6 +48,7 @@ public final class SelfMadeLocationSimulation: DeviceLink {
 
     public func connect(pairing: Data, host: String, port: UInt16, hostname: String) throws {
         disconnect()
+        TraceLog.step("自建协议：开始连接 \(host):\(port)")
         let symbols = try ffi.sharedSymbols()
         self.symbols = symbols
         self.deviceHost = host
@@ -66,33 +67,42 @@ public final class SelfMadeLocationSimulation: DeviceLink {
         }
 
         // 1. provider（注意：该函数会消费 pairing 句柄，之后不再自行释放）
+        TraceLog.step("① 解析配对文件（\(pairing.count) 字节）")
         let pairingHandle = try ffi.pairingHandle(from: pairing)
+        TraceLog.step("① 配对文件已解析，准备创建 provider")
+
         var prov: UnsafeMutableRawPointer?
-        let provError = ffi.sharedSockaddr(host: host, port: port) { sock, _ in
-            providerNew(sock, pairingHandle, "WrapPinLocation", &prov)
+        let provError = ffi.sharedSockaddr(host: host, port: port) { sock, len in
+            TraceLog.step("① 调 idevice_tcp_provider_new(sockaddr len=\(len))")
+            return providerNew(sock, pairingHandle, "WrapPinLocation", &prov)
         }
+        TraceLog.step("① provider 调用返回")
         try ffi.sharedCheck(provError, context: "创建 lockdown provider 失败")
         guard let prov else {
             throw IDeviceError(code: -1, subCode: 0, message: "创建 lockdown provider 失败")
         }
         provider = prov
+        TraceLog.step("① provider 就绪")
 
         // 2. lockdownd client
         var lockClient: UnsafeMutableRawPointer?
-        try ffi.sharedCheck(connectFn(prov, &lockClient), context: "连接 lockdownd 失败")
+        TraceLog.step("② 调 lockdownd_connect")
+        let connectError = connectFn(prov, &lockClient)
+        TraceLog.step("② lockdownd_connect 返回")
+        try ffi.sharedCheck(connectError, context: "连接 lockdownd 失败")
         guard let lockClient else {
             throw IDeviceError(code: -1, subCode: 0, message: "连接 lockdownd 失败")
         }
         client = lockClient
+        TraceLog.step("② lockdownd 就绪")
 
-        // 3. 读设备信息（失败不影响后续，只用于诊断）
-        readDeviceInfo()
-
-        // 4. 启动 com.apple.dt.simulatelocation
+        // 3. 启动 com.apple.dt.simulatelocation
         var svcPort: UInt16 = 0
         var ssl = false
-        try ffi.sharedCheck(startService(lockClient, "com.apple.dt.simulatelocation", &svcPort, &ssl),
-                            context: "启动定位模拟服务失败（设备可能已不支持该服务）")
+        TraceLog.step("③ 调 lockdownd_start_service(com.apple.dt.simulatelocation)")
+        let serviceError = startService(lockClient, "com.apple.dt.simulatelocation", &svcPort, &ssl)
+        TraceLog.step("③ start_service 返回 port=\(svcPort) ssl=\(ssl)")
+        try ffi.sharedCheck(serviceError, context: "启动定位模拟服务失败（设备可能已不支持该服务）")
         if ssl {
             throw IDeviceError(code: -1, subCode: 0,
                                message: "定位模拟服务要求 SSL 加密，当前实现未支持")
@@ -103,12 +113,18 @@ public final class SelfMadeLocationSimulation: DeviceLink {
         }
         servicePort = svcPort
 
-        // 5. 裸 TCP 连服务端口
+        // 4. 裸 TCP 连服务端口
+        TraceLog.step("④ 连服务端口 \(host):\(svcPort)")
         fd = Self.openSocket(host: host, port: svcPort, timeout: 4)
         guard fd >= 0 else {
             throw IDeviceError(code: -1, subCode: 0,
                                message: "连不上定位模拟服务端口 \(host):\(svcPort)")
         }
+        TraceLog.step("④ 服务端口已连通")
+
+        // 5. 读设备信息（纯诊断用，放最后，失败也不影响模拟）
+        readDeviceInfo()
+        TraceLog.step("⑤ 连接完成")
     }
 
     private func readDeviceInfo() {

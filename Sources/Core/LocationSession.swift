@@ -87,9 +87,11 @@ public final class LocationSession: ObservableObject {
 
         state = .preparing("正在建立安全会话…")
         do {
+            TraceLog.step("会话：开始建立安全会话")
             let session = try await connectLink(pairing: pairing)
             link = session
             isLinkConnected = true
+            TraceLog.step("会话：写入定点坐标 \(place.coordinate.formatted(5))")
             try session.setLocation(place.coordinate)
             lastSent = place.coordinate
             current = place.coordinate
@@ -318,6 +320,7 @@ public final class LocationSession: ObservableObject {
         let preferred = stored.flatMap(DeviceLinkKind.init(rawValue:)) ?? .lockdownRaw
         let link = AutoDeviceLink(preferring: preferred)
         let hostname = preferences.string(forKey: "wrappin.host.name") ?? "Gnoix"
+        TraceLog.step("链路：偏好 \(preferred.rawValue)，配对 \(pairing.data.count) 字节")
 
         // FFI 调用是阻塞的，放到后台线程，避免卡住主线程（对应 WrapPin 的 timeout 保护）
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in

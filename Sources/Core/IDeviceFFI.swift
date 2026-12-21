@@ -646,13 +646,21 @@ public extension IDeviceFFI {
 private extension IDeviceFFI {
 
     func withSockaddr<T>(host: String, port: UInt16, _ body: (UnsafePointer<sockaddr>?, socklen_t) -> T) -> T {
-        var addr = sockaddr_in()
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = port.bigEndian
-        inet_pton(AF_INET, host, &addr.sin_addr)
-        return withUnsafePointer(to: &addr) { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { rebound in
-                body(rebound, socklen_t(MemoryLayout<sockaddr_in>.size))
+        // 用 sockaddr_storage（128 字节）做底，只填 IPv4 那几个字段。
+        // 宿主那边是 Rust：如果它按 sockaddr_storage 去读，用 16 字节的 sockaddr_in
+        // 会读到栈上相邻内存，family/端口变成垃圾值，接着 unwrap 失败就 abort 整个进程。
+        // 缓冲区给足 128 字节，越界读也落在我们自己分配的内存里。
+        var storage = sockaddr_storage()
+        return withUnsafeMutablePointer(to: &storage) { raw -> T in
+            raw.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { sin in
+                // Darwin 的 sockaddr_in 需要填 sin_len
+                sin.pointee.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+                sin.pointee.sin_family = sa_family_t(AF_INET)
+                sin.pointee.sin_port = port.bigEndian
+                inet_pton(AF_INET, host, &sin.pointee.sin_addr)
+            }
+            return raw.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                body(sa, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
     }
