@@ -70,7 +70,7 @@ xcrun --sdk iphoneos swiftc \
   -framework GnoixPluginKit \
   -Xlinker -undefined -Xlinker dynamic_lookup \
   -Xlinker -rpath -Xlinker @executable_path/Frameworks \
-  -install_name "@rpath/$MODULE.framework/$MODULE" \
+  -Xlinker -install_name -Xlinker "@rpath/$MODULE.framework/$MODULE" \
   -o "$FRAMEWORK/$MODULE" \
   "${SOURCES[@]}"
 
