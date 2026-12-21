@@ -152,7 +152,10 @@ public enum RouteBuilder {
         var buffer = [CLLocationCoordinate2D](repeating: kCLLocationCoordinate2DInvalid, count: count)
         polyline.getCoordinates(&buffer, range: NSRange(location: 0, length: count))
         return buffer.map { coordinate in
-            SimCoordinate(latitude: coordinate.latitude, longitude: coordinate.longitude, mode: .wgs84)
+            // MKPolyline 来自 MapKit，中国大陆为 GCJ-02，写入设备前需换算成 WGS84
+            let mode: CoordinateMode = CoordinateConverter.outOfChina(
+                latitude: coordinate.latitude, longitude: coordinate.longitude) ? .wgs84 : .gcj02
+            return SimCoordinate(latitude: coordinate.latitude, longitude: coordinate.longitude, mode: mode)
         }
     }
 }

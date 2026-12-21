@@ -27,12 +27,15 @@ public struct SettingsScreen: View {
     public var body: some View {
         Form {
             Section("坐标基准") {
-                Picker("模式", selection: $vm.coordinateMode) {
+                Picker("模式", selection: Binding(
+                    get: { vm.coordinateMode },
+                    set: { vm.applyCoordinateMode($0) }
+                )) {
                     ForEach(CoordinateMode.allCases) { mode in
                         Text(mode.title).tag(mode)
                     }
                 }
-                Text("国内地图取到的点一般是 GCJ-02，写入设备前会换算成 WGS84；海外与 GPX 直接用 WGS84。位置整体偏移时先切这一项。")
+                Text("国内地图取到的点一般是 GCJ-02（默认），写入设备前自动换算成 WGS84；GPX 与海外坐标选 WGS84 原样。位置整体偏移时先切这一项。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }

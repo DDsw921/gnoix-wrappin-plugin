@@ -120,15 +120,18 @@ public final class GeocodingService {
         return places
     }
 
-    private func appleSearch(text: String, mode: CoordinateMode) async throws -> [Place] {
+    private func appleSearch(text: String, _ mode: CoordinateMode) async throws -> [Place] {
         let geocoder = CLGeocoder()
         do {
             let marks = try await geocoder.geocodeAddressString(text)
             guard !marks.isEmpty else { throw SearchError.noResult }
             return marks.prefix(8).map { mark in
-                let coordinate = SimCoordinate(latitude: mark.location?.coordinate.latitude ?? 0,
-                                               longitude: mark.location?.coordinate.longitude ?? 0,
-                                               mode: .wgs84)
+                let lat = mark.location?.coordinate.latitude ?? 0
+                let lon = mark.location?.coordinate.longitude ?? 0
+                // 中国大陆 CLGeocoder / MapKit 返回 GCJ-02；海外才是 WGS84。
+                let coordinateMode: CoordinateMode = CoordinateConverter.outOfChina(latitude: lat, longitude: lon)
+                    ? .wgs84 : .gcj02
+                let coordinate = SimCoordinate(latitude: lat, longitude: lon, mode: coordinateMode)
                 let name = mark.name ?? text
                 let detail = [mark.locality, mark.administrativeArea, mark.country]
                     .compactMap { $0 }

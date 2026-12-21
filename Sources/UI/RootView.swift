@@ -6,7 +6,7 @@
 //    第 1 行  搜索胶囊 + 「国内 / 海外」胶囊
 //    第 2 行  「● 已就绪 ›」状态胶囊（配对入口在这里面）+ 路线 / 收藏 / 设置 三个圆按钮
 //    地图     系统蓝点（真实位置）+ 选中点红针 + 模拟位置圆点
-//    右侧     回到当前位置 / 回到选中点（白底蓝箭头）
+//    右侧     回到当前位置（单个白底蓝箭头）
 //    底部     提示卡 / 区域内容框（日志只在「已就绪」面板里，首页不常驻）
 //    路线     点曲线图标后切换成「自定义路线」模式：顶部返回 + 标题，底部路线卡片
 //
@@ -132,15 +132,9 @@ public struct RootView: View {
 
             HStack {
                 Spacer()
-                VStack(spacing: 10) {
-                    // 定位到我：灰黑色瞄准框
-                    GlassCircleButton(icon: "location.viewfinder", tint: .primary) {
-                        vm.recenterOnUserLocation()
-                    }
-                    // 回到选中点：白底 + 蓝色箭头（不是蓝底白箭头）
-                    GlassCircleButton(icon: "location.north.fill", tint: .blue, iconSize: 17) {
-                        vm.recenterOnSelection()
-                    }
+                // 右下角单个白底蓝箭头：点击把地图移到当前位置
+                GlassCircleButton(icon: "location.north.fill", tint: .blue, iconSize: 17) {
+                    vm.recenterOnUserLocation()
                 }
             }
             .padding(.trailing, 2)
@@ -444,12 +438,12 @@ public struct RootView: View {
                     get: { vm.coordinateMode },
                     set: { vm.applyCoordinateMode($0) }
                 )) {
-                    Text("GCJ-02 校正").tag(CoordinateMode.gcj02)
+                    Text("GCJ-02 校正（默认）").tag(CoordinateMode.gcj02)
                     Text("WGS84 原样").tag(CoordinateMode.wgs84)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                Text("中国大陆可先试 GCJ-02；位置有偏差就切换 WGS84。")
+                Text("国内地图默认 GCJ-02，写入设备前自动换算 WGS84；GPX / 海外坐标选 WGS84 原样。")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
             }
@@ -559,43 +553,34 @@ public struct RootView: View {
                     }
                 }
 
-                Section("诊断日志") {
+                Section {
                     Text(vm.diagnostics.isEmpty ? "正在检查…" : vm.diagnostics)
                         .font(.system(size: 12, design: .monospaced))
                         .textSelection(.enabled)
-                }
-
-                Section {
-                    Text(TraceLog.text)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
                 } header: {
                     HStack(spacing: 12) {
-                        Text("连接步骤轨迹")
+                        Text("诊断日志")
                         Spacer(minLength: 0)
-                        Button {
-                            Task {
-                                _ = await vm.userLocation.refreshOnce()
-                                ReportExporter.share(Self.diagnosticReport(vm: vm))
-                            }
-                        } label: {
-                            Label("导出 TXT", systemImage: "square.and.arrow.up")
-                        }
-                        .font(.system(size: 12))
-                        Button("复制") {
-                            Task {
-                                _ = await vm.userLocation.refreshOnce()
-                                UIPasteboard.general.string = Self.diagnosticReport(vm: vm)
-                            }
-                        }
-                        .font(.system(size: 12))
+                        Button("导出") { exportDiagnosticReport() }
+                            .font(.system(size: 12))
+                            .buttonStyle(.borderless)
+                        Button("复制") { copyDiagnosticReport() }
+                            .font(.system(size: 12))
+                            .buttonStyle(.borderless)
                         Button("清空") {
                             TraceLog.clear()
                             vm.previousCrash = nil
                         }
                         .font(.system(size: 12))
+                        .buttonStyle(.borderless)
                     }
+                }
+
+                Section("连接步骤轨迹") {
+                    Text(TraceLog.text)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
                 }
             }
             .navigationTitle("连接状态")
@@ -609,9 +594,30 @@ public struct RootView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { vm.showStatusSheet = false }
+                    HStack(spacing: 16) {
+                        Button { exportDiagnosticReport() } label: {
+                            Image(systemName: "square.and.arrow.up")
+                        }
+                        .accessibilityLabel("导出诊断 TXT")
+                        Button("完成") { vm.showStatusSheet = false }
+                    }
                 }
             }
+        }
+    }
+
+    /// 右上角导出图标与诊断日志右侧「导出」共用：先刷新一次实时定位再分享 TXT。
+    private func exportDiagnosticReport() {
+        Task {
+            _ = await vm.userLocation.refreshOnce()
+            ReportExporter.share(Self.diagnosticReport(vm: vm))
+        }
+    }
+
+    private func copyDiagnosticReport() {
+        Task {
+            _ = await vm.userLocation.refreshOnce()
+            UIPasteboard.general.string = Self.diagnosticReport(vm: vm)
         }
     }
 

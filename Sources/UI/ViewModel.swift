@@ -35,7 +35,10 @@ public final class WrapPinViewModel: ObservableObject {
     @Published public var searchError: String?
     @Published public var selectedPlace: Place?
     @Published public var scope: SearchScope = .domestic
-    @Published public var coordinateMode: CoordinateMode = .wgs84
+    /// 默认 GCJ-02：MapKit 与国内搜索在国内返回的都是 GCJ-02，
+    /// 送设备前由 SimCoordinate.deviceCoordinate 换算成 WGS84；
+    /// 旧版默认 .wgs84 会把火星坐标直接写入设备，产生约 500~600m 偏差。
+    @Published public var coordinateMode: CoordinateMode = .gcj02
 
     // MARK: 路线
 
@@ -80,7 +83,9 @@ public final class WrapPinViewModel: ObservableObject {
                                        tunnel: tunnelController,
                                        pairingStore: pairingStore)
         self.keepAliveEnabled = context.preferences.bool(forKey: "wrappin.keepAlive")
-        self.coordinateMode = CoordinateMode(rawValue: context.preferences.string(forKey: "wrappin.coordinateMode") ?? "wgs84") ?? .wgs84
+        // v1.0.22 换 key 迁移：老用户 preferences 里存的是 "wgs84"，
+        // 继续沿用会导致国内地图选点偏移 ~600m；新 key 默认 gcj02。
+        self.coordinateMode = CoordinateMode(rawValue: context.preferences.string(forKey: "wrappin.coordinateMode.v2") ?? "gcj02") ?? .gcj02
         self.scope = SearchScope(rawValue: context.preferences.string(forKey: "wrappin.searchScope") ?? "domestic") ?? .domestic
         self.pairingRecord = pairingStore.load()
 
@@ -192,11 +197,11 @@ public final class WrapPinViewModel: ObservableObject {
     }
 
     /// 切换「模拟坐标方式」只改解释基准，不动经纬度数值。
-    /// 这与 WrapPin 一致：地图上取到的点本身是 WGS84，切到 GCJ-02 是告诉设备
-    /// 「按 GCJ-02 理解这个数」，写入前会再换算回 WGS84。
+    /// 国内 MapKit / 搜索结果是 GCJ-02，写入设备前换算成 WGS84；
+    /// GPX 或海外坐标选 WGS84 原样直接写入。
     public func applyCoordinateMode(_ mode: CoordinateMode) {
         coordinateMode = mode
-        preferences.set(mode.rawValue, forKey: "wrappin.coordinateMode")
+        preferences.set(mode.rawValue, forKey: "wrappin.coordinateMode.v2")
         guard var place = selectedPlace else { return }
         place.coordinate.mode = mode
         selectedPlace = place
@@ -443,7 +448,7 @@ public final class WrapPinViewModel: ObservableObject {
     // MARK: 设置持久化
 
     public func persistPreferences() {
-        preferences.set(coordinateMode.rawValue, forKey: "wrappin.coordinateMode")
+        preferences.set(coordinateMode.rawValue, forKey: "wrappin.coordinateMode.v2")
         preferences.set(scope.rawValue, forKey: "wrappin.searchScope")
         preferences.set(keepAliveEnabled, forKey: "wrappin.keepAlive")
     }
