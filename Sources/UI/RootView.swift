@@ -571,13 +571,17 @@ public struct RootView: View {
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
                 } header: {
-                    HStack {
+                    HStack(spacing: 12) {
                         Text("连接步骤轨迹")
-                        Spacer()
+                        Spacer(minLength: 0)
+                        Button {
+                            ReportExporter.share(Self.diagnosticReport(vm: vm))
+                        } label: {
+                            Label("导出 TXT", systemImage: "square.and.arrow.up")
+                        }
+                        .font(.system(size: 12))
                         Button("复制") {
-                            let report = "=== 诊断日志 ===\n" + vm.diagnostics
-                                + "\n\n=== 连接步骤轨迹 ===\n" + TraceLog.text
-                            UIPasteboard.general.string = report
+                            UIPasteboard.general.string = Self.diagnosticReport(vm: vm)
                         }
                         .font(.system(size: 12))
                         Button("清空") {
@@ -628,6 +632,98 @@ public struct RootView: View {
         case .failed: return .red
         case .idle: return .green
         }
+    }
+
+    // MARK: 诊断报告
+
+    /// 「复制」与「导出 TXT」共用同一份内容，保证贴出来的和导出的完全一致。
+    static func diagnosticReport(vm: WrapPinViewModel) -> String {
+        let stamp = DateFormatter().then { $0.dateFormat = "yyyy-MM-dd HH:mm:ss" }
+            .string(from: Date())
+        let hostVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "-"
+        let hostBuild = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "-"
+        let hostId = Bundle.main.bundleIdentifier ?? "-"
+
+        var lines: [String] = [
+            "WrapPinLocation 诊断报告",
+            "导出时间：\(stamp)",
+            "宿主：\(hostId) \(hostVersion)(\(hostBuild))",
+            "配对文件：\(vm.pairingRecord?.summary ?? "未导入")",
+            "会话状态：\(vm.session.state.label)",
+        ]
+        if let crash = vm.previousCrash {
+            lines.append("上次连接中途退出：\(crash)")
+        }
+        if let error = vm.session.lastError {
+            lines.append("最近错误：\(error)")
+        }
+        lines.append("")
+        lines.append("=== 诊断日志 ===")
+        lines.append(vm.diagnostics.isEmpty ? "（未生成）" : vm.diagnostics)
+        lines.append("")
+        lines.append("=== 连接步骤轨迹 ===")
+        lines.append(TraceLog.text)
+        lines.append("")
+        return lines.joined(separator: "\n")
+    }
+}
+
+private extension DateFormatter {
+    func then(_ configure: (DateFormatter) -> Void) -> DateFormatter {
+        configure(self)
+        return self
+    }
+}
+
+// MARK: - 一键导出 TXT
+
+/// 把诊断报告写成 `.txt` 并交给系统分享面板：
+/// 用户可直接「存储到文件」、AirDrop、发微信，文件里包含完整服务清单（85 项）。
+private enum ReportExporter {
+
+    @MainActor
+    static func share(_ text: String) {
+        let stamp = DateFormatter().then { $0.dateFormat = "yyyyMMdd_HHmmss" }
+            .string(from: Date())
+        let filename = "WrapPinLocation_诊断_\(stamp).txt"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+
+        do {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        } catch {
+            // 写临时文件失败时退回剪贴板，至少不丢日志
+            UIPasteboard.general.string = text
+            return
+        }
+
+        guard let presenter = topViewController() else {
+            UIPasteboard.general.string = text
+            return
+        }
+        let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        activity.excludedActivityTypes = [.assignToContact, .addToReadingList]
+        if let popover = activity.popoverPresentationController {
+            popover.sourceView = presenter.view
+            popover.sourceRect = CGRect(x: presenter.view.bounds.midX,
+                                        y: presenter.view.bounds.midY,
+                                        width: 1, height: 1)
+            popover.permittedArrowDirections = []
+        }
+        presenter.present(activity, animated: true)
+    }
+
+    /// 从当前 keyWindow 的 root 一路找到最顶层的已 present 控制器。
+    /// 连接状态本身是 sheet，所以必须往上找，否则分享面板会被 sheet 吞掉。
+    @MainActor
+    private static func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let windows = scenes.flatMap { $0.windows }
+        guard let root = windows.first(where: { $0.isKeyWindow })?.rootViewController ?? windows.first?.rootViewController else {
+            return nil
+        }
+        var current = root
+        while let next = current.presentedViewController { current = next }
+        return current
     }
 }
 
