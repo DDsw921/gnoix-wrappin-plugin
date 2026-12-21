@@ -15,7 +15,7 @@ public struct SettingsScreen: View {
     @State private var geoapifyKey: String = ""
     @State private var providerBundleID: String = ""
     @State private var hostName: String = ""
-    @State private var linkKind: DeviceLinkKind = .lockdownRaw
+    @State private var linkKind: DeviceLinkKind = .rsd
     @State private var mapStyle: String = "standard"
     @State private var diagnostics: String = ""
     @State private var showingClearConfirm = false
@@ -143,7 +143,7 @@ public struct SettingsScreen: View {
         geoapifyKey = vm.string(for: "wrappin.geoapify.key")
         providerBundleID = vm.string(for: "wrappin.tunnel.providerBundleID")
         hostName = vm.string(for: "wrappin.host.name")
-        linkKind = DeviceLinkKind(rawValue: vm.string(for: "wrappin.link.kind")) ?? .lockdownRaw
+        linkKind = DeviceLinkKind(rawValue: vm.string(for: "wrappin.link.kind")) ?? .rsd
         mapStyle = vm.string(for: "wrappin.mapStyle").isEmpty ? "standard" : vm.string(for: "wrappin.mapStyle")
     }
 }

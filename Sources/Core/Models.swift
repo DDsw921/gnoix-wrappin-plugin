@@ -230,6 +230,8 @@ public enum SessionState: Equatable {
 
 /// 设备侧能力的最小抽象，便于替换实现（IDevice FFI / 旧版 lockdown / 调试桩）。
 public enum DeviceLinkKind: String, CaseIterable, Identifiable {
+    /// iOS 17+：Bonjour 找端口 → RPPairing 隧道 → RSD → com.apple.dt.simulatelocation
+    case rsd
     /// iOS 17+：RPPairing 隧道 → RSD → DVT LocationSimulation
     case dvt
     /// iOS 16 及以下：lockdown + com.apple.dt.simulatelocation（需挂载开发者镜像）
@@ -242,6 +244,7 @@ public enum DeviceLinkKind: String, CaseIterable, Identifiable {
 
     public var title: String {
         switch self {
+        case .rsd: return "RSD（iOS 17+，mDNS 找端口）"
         case .dvt: return "DVT（iOS 17+）"
         case .lockdown: return "Lockdown（iOS 16-）"
         case .lockdownRaw: return "自建协议（lockdown 服务）"

@@ -91,6 +91,18 @@ public final class TunnelController {
 
     /// 确保通道可用：已就绪直接返回；否则尝试启动宿主回环扩展。
     public func ensureReady() async -> TunnelState {
+        // iOS 17+ 的 RSD 路线根本不需要 VPN：设备自己在局域网里广播
+        // _remotepairing._tcp，127.0.0.1 直连即可。先探一次 mDNS，
+        // 命中就不用折腾隧道（也就不用申请 VPN 权限）。
+        let peers = await Task.detached(priority: .userInitiated) {
+            RemotePairingBrowser.discover()
+        }.value
+        if let first = peers.first {
+            state = .connected("remotepairing \(first.port) 已广播，无需回环通道")
+            logger.log("[WrapPin] 命中设备广播：\(first.display)", level: .info, tag: "tunnel")
+            return state
+        }
+
         let current = probe()
         if current.isReady { return current }
 

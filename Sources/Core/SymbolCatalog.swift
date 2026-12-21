@@ -102,6 +102,15 @@ public enum SymbolCatalog {
             "rsd_handshake_new",
             "rsd_service_available",
         ],
+        "rsd_stream": [
+            "adapter_close",
+            "adapter_connect",
+            "adapter_recv",
+            "adapter_send",
+            "adapter_stream_close",
+            "rsd_free_services",
+            "rsd_get_services",
+        ],
         "location_sim": [
             "location_simulation_clear",
             "location_simulation_free",
@@ -661,6 +670,11 @@ public enum SymbolCatalog {
             "rsd_service_available",
             "rsd_get_service_info",
         ],
+        "rsd_stream": [
+            "adapter_connect",
+            "adapter_send",
+            "rsd_get_services",
+        ],
         "remote_server": [
             "remote_server_connect_rsd",
             "remote_server_free",
@@ -687,7 +701,7 @@ public enum SymbolCatalog {
 
     /// 判定顺序（报告里也按这个顺序展示）。
     public static let order: [String] = [
-        "core", "pairing", "tcp_provider", "lockdown",
+        "core", "pairing", "rsd_stream", "tcp_provider", "lockdown",
         "rsd", "remote_server", "location_sim", "lockdown_sim", "plist",
     ]
 }

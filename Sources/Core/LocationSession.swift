@@ -317,7 +317,7 @@ public final class LocationSession: ObservableObject {
 
     private func connectLink(pairing: PairingRecord) async throws -> DeviceLink {
         let stored = preferences.string(forKey: "wrappin.link.kind")
-        let preferred = stored.flatMap(DeviceLinkKind.init(rawValue:)) ?? .lockdownRaw
+        let preferred = stored.flatMap(DeviceLinkKind.init(rawValue:)) ?? .rsd
         let link = AutoDeviceLink(preferring: preferred)
         let hostname = preferences.string(forKey: "wrappin.host.name") ?? "Gnoix"
         TraceLog.step("链路：偏好 \(preferred.rawValue)，配对 \(pairing.data.count) 字节")

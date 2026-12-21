@@ -118,7 +118,7 @@ public final class AutoDeviceLink: DeviceLink {
     public var kind: DeviceLinkKind { resolvedKind }
     public var isConnected: Bool { active?.isConnected == true }
 
-    public init(preferring kind: DeviceLinkKind = .lockdownRaw) {
+    public init(preferring kind: DeviceLinkKind = .rsd) {
         self.preferred = kind
         self.resolved = kind
     }
@@ -133,13 +133,15 @@ public final class AutoDeviceLink: DeviceLink {
 
         var order: [DeviceLinkKind] = [preferred]
         // 补上其余路径作为兜底
-        for candidate in [DeviceLinkKind.dvt, .lockdownRaw, .lockdown] where !order.contains(candidate) {
+        for candidate in [DeviceLinkKind.rsd, .dvt, .lockdownRaw, .lockdown] where !order.contains(candidate) {
             order.append(candidate)
         }
 
         var failures: [String] = []
         for kind in order {
-            // 已经探测过、且明确知道宿主没导出对应封装时，不必再真连一次
+            // 已经探测过、且明确知道宿主没导出对应封装时，不必再真连一次。
+            // RSD 不做这项跳过：它只需要 adapter_connect + rsd_get_services，
+            // 其余（adapter_recv 等）可能被宿主 dead-strip，不该因此否掉主路径。
             if probed && kind == .dvt && !caps.dvtLocationSim {
                 failures.append("DVT：宿主 IDevice.framework 未编译 location_simulation_*")
                 continue
@@ -150,7 +152,7 @@ public final class AutoDeviceLink: DeviceLink {
             }
 
             let link = Self.make(kind)
-            // DVT 走 remoted(49152)，另两种走 lockdownd(62078)
+            // DVT 走 remoted(49152)，lockdown 走 62078，RSD 自己靠 mDNS 现查端口
             let targetPort = kind == .dvt ? Self.remotePort : Self.lockdownPort
             do {
                 try link.connect(pairing: pairing, host: host, port: targetPort, hostname: hostname)
@@ -170,6 +172,7 @@ public final class AutoDeviceLink: DeviceLink {
 
     private static func make(_ kind: DeviceLinkKind) -> DeviceLink {
         switch kind {
+        case .rsd: return RSDLocationLink()
         case .dvt: return DVTDiveLink()
         case .lockdown: return LockdownDeviceLink()
         case .lockdownRaw: return SelfMadeLocationSimulation()

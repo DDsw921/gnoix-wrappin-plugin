@@ -393,6 +393,38 @@ public final class WrapPinViewModel: ObservableObject {
 
         let probe = tunnel.probe()
         lines.append("通道：\(probe.label)")
+
+        // iOS 17+ 关键一步：设备靠 mDNS 广播 remotepairing 端口，不走固定端口。
+        // 这里把广播和真实建链结果都打出来，用户一键复制就能定位问题。
+        let peers = await Task.detached(priority: .userInitiated) {
+            RemotePairingBrowser.discover()
+        }.value
+        if peers.isEmpty {
+            lines.append("remotepairing 广播：没搜到（_remotepairing._tcp）")
+        } else {
+            lines.append("remotepairing 广播：\(peers.count) 个")
+            for peer in peers.prefix(4) {
+                let txt = peer.txtSummary.isEmpty ? "" : " [\(peer.txtSummary)]"
+                lines.append("  · \(peer.display)\(txt)")
+            }
+        }
+
+        if let record = pairing.load() {
+            let hostname = preferences.string(forKey: "wrappin.host.name") ?? "Gnoix"
+            let rsdLines = await Task.detached(priority: .userInitiated) {
+                let report = RSDProbe.run(pairing: record.data,
+                                          host: TunnelController.loopbackHost,
+                                          port: TunnelController.lockdownPort,
+                                          hostname: hostname)
+                var out: [String] = ["RSD：\(report.ok ? "隧道已建立" : "未建立")"]
+                out.append(contentsOf: report.lines.map { "  \($0)" })
+                return out
+            }.value
+            lines.append(contentsOf: rsdLines)
+        } else {
+            lines.append("RSD：未导入配对文件，跳过")
+        }
+
         let link = LinkProbe.canConnect(host: TunnelController.loopbackHost,
                                         port: TunnelController.remotePairingPort,
                                         timeout: 1.0)

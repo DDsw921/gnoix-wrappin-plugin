@@ -1,0 +1,395 @@
+//
+//  RSDTunnel.swift
+//  WrapPinLocation
+//
+//  走 RSD 的定位模拟链路（iOS 17+ 唯一可行的路）。
+//
+//  完整链路：
+//      Bonjour 找 _remotepairing._tcp      → 拿到动态端口
+//      tunnel_create_rppairing(该端口)      → adapter + handshake（RSD 隧道）
+//      rsd_get_services(handshake)          → 服务清单（含端口）
+//      找到 com.apple.dt.simulatelocation   → adapter_connect(adapter, port)
+//      adapter_send 写命令帧                → 设备位置被改
+//
+//  命令帧格式（与 go-ios / libimobiledevice 的 location simulation 一致）：
+//      [uint32 BE 命令] [uint32 BE 长度] [utf8 载荷]
+//      命令 0 = 设置位置，载荷 "纬度,经度"
+//      命令 1 = 清除模拟，载荷为空
+//
+//  注意：服务名在不同系统版本上可能只以 com.apple.instruments.dtservicehub
+//  的形式暴露（那条路需要手搓 DTX，本文件不碰）。这里找不到直连服务时会把
+//  完整清单塞进错误文案，方便下一步判断。
+//
+
+import Foundation
+import Darwin
+
+// MARK: - 隧道
+
+/// 一条已经建立好的 RSD 隧道。
+public final class RSDTunnel {
+
+    public struct Service {
+        public var name: String
+        public var port: UInt16
+        public var remoteXPC: Bool
+        public var entitlement: String
+    }
+
+    private(set) var symbols: IDeviceSymbols
+    public private(set) var adapter: UnsafeMutableRawPointer?
+    public private(set) var handshake: UnsafeMutableRawPointer?
+    public private(set) var endpointText = ""
+    public private(set) var services: [Service] = []
+    /// 建链过程的人话记录，失败时拼进错误文案。
+    public private(set) var notes: [String] = []
+
+    private let ffi = IDeviceFFI.shared
+
+    init(symbols: IDeviceSymbols,
+         adapter: UnsafeMutableRawPointer,
+         handshake: UnsafeMutableRawPointer,
+         endpointText: String) {
+        self.symbols = symbols
+        self.adapter = adapter
+        self.handshake = handshake
+        self.endpointText = endpointText
+    }
+
+    // MARK: 建立
+
+    /// 自动发现端口并建隧道。失败时返回 nil，原因写在 `lastFailure`。
+    public static var lastFailure: String = ""
+
+    public static func open(pairing: Data, hostname: String) -> RSDTunnel? {
+        TraceLog.step("RSD：搜索设备 remotepairing 端口")
+        let peers = RemotePairingBrowser.discover()
+        return open(pairing: pairing, hostname: hostname, peers: peers)
+    }
+
+    /// 复用已经搜到的广播，避免重复 mDNS（诊断路径会先列广播再建隧道）。
+    public static func open(pairing: Data, hostname: String, peers: [RPPeer]) -> RSDTunnel? {
+        let ffi = IDeviceFFI.shared
+        lastFailure = ""
+
+        guard let symbols = try? ffi.sharedSymbols(), let tunnel = symbols.tunnelCreateRPPairing else {
+            lastFailure = "宿主未导出 tunnel_create_rppairing"
+            return nil
+        }
+        guard let pairingHandle = try? ffi.pairingHandle(from: pairing) else {
+            lastFailure = "配对文件解析失败"
+            return nil
+        }
+
+        var attempts: [(host: String, port: UInt16, label: String)] = []
+        for peer in peers where peer.port != 0 {
+            // 设备自己就是本机：127.0.0.1 最直接，不需要任何 VPN
+            attempts.append(("127.0.0.1", peer.port, "本机回环 · \(peer.name)"))
+            attempts.append((TunnelController.loopbackHost, peer.port, "回环通道 · \(peer.name)"))
+            // sharedSockaddr 只会填 IPv4，IPv6 链路本地地址塞进去会变成 0.0.0.0
+            if !peer.host.isEmpty, peer.host.contains("."), peer.host != "127.0.0.1" {
+                attempts.append((peer.host, peer.port, "广播地址 · \(peer.name)"))
+            }
+        }
+
+        if attempts.isEmpty {
+            lastFailure = peers.isEmpty
+                ? "没有搜到 _remotepairing._tcp 广播（设备可能没开开发者模式，或 mDNS 被拦）"
+                : "搜到了广播但解析不出端口"
+            TraceLog.step("RSD：\(lastFailure)")
+            return nil
+        }
+
+        var notes: [String] = []
+        notes.append("mDNS：\(peers.count) 个广播（\(peers.map { $0.display }.joined(separator: "；"))）")
+
+        for attempt in attempts {
+            TraceLog.step("RSD：试 \(attempt.host):\(attempt.port)（\(attempt.label)）")
+            var adapter: UnsafeMutableRawPointer?
+            var handshake: UnsafeMutableRawPointer?
+            let error = ffi.sharedSockaddr(host: attempt.host, port: attempt.port) { sock, len in
+                tunnel(sock, len, hostname, pairingHandle, nil, nil, &adapter, &handshake)
+            }
+            if let error {
+                let detail = ffi.sharedDescribe(error) ?? "未知错误"
+                notes.append("隧道 \(attempt.host):\(attempt.port) 失败：\(detail)")
+                TraceLog.step("RSD：\(attempt.host):\(attempt.port) 失败 \(detail)")
+                continue
+            }
+            guard let adapter, let handshake else {
+                notes.append("隧道 \(attempt.host):\(attempt.port) 未返回句柄")
+                continue
+            }
+            TraceLog.step("RSD：隧道已建立（\(attempt.label)）")
+            let made = RSDTunnel(symbols: symbols,
+                                 adapter: adapter,
+                                 handshake: handshake,
+                                 endpointText: "\(attempt.host):\(attempt.port)（\(attempt.label)）")
+            made.notes = notes
+            made.loadServices()
+            return made
+        }
+
+        lastFailure = notes.joined(separator: "\n")
+        return nil
+    }
+
+    // MARK: 服务清单
+
+    private func loadServices() {
+        guard let handshake, let getServices = symbols.rsdGetServices else {
+            notes.append("宿主未导出 rsd_get_services")
+            return
+        }
+        var arrayPtr: UnsafeMutablePointer<WPCRsdServiceArray>?
+        let error = getServices(handshake, &arrayPtr)
+        if let error {
+            notes.append("rsd_get_services 失败：\(ffi.sharedDescribe(error) ?? "未知")")
+            return
+        }
+        guard let arrayPtr else {
+            notes.append("服务清单为空")
+            return
+        }
+        defer { symbols.rsdFreeServices?(UnsafeMutableRawPointer(arrayPtr)) }
+
+        let count = Int(arrayPtr.pointee.count)
+        var list: [Service] = []
+        list.reserveCapacity(count)
+        for index in 0..<count {
+            let raw = arrayPtr.pointee.services.advanced(by: index).pointee
+            guard let namePtr = raw.name else { continue }
+            list.append(Service(name: String(cString: namePtr),
+                                port: raw.port,
+                                remoteXPC: raw.uses_remote_xpc,
+                                entitlement: raw.entitlement.map { String(cString: $0) } ?? "-"))
+        }
+        services = list
+        TraceLog.step("RSD：服务 \(count) 个")
+        notes.append("服务清单：\(count) 个")
+    }
+
+    /// 定位相关服务的人话摘要（诊断面板直接用）。
+    public func locationServiceLines() -> [String] {
+        let hits = services.filter { service in
+            service.name.contains("location")
+                || service.name.contains("simulate")
+                || service.name == "com.apple.instruments.dtservicehub"
+                || service.name.hasPrefix("com.apple.dt.")
+        }
+        if hits.isEmpty {
+            return ["服务清单里没有 location / dt 相关项（共 \(services.count) 个）"]
+        }
+        return hits.map { service in
+            "  \(service.name) : \(service.port)\(service.remoteXPC ? " (remoteXPC)" : "") ent=\(service.entitlement)"
+        }
+    }
+
+    public func port(of name: String) -> UInt16? {
+        services.first(where: { $0.name == name && $0.port != 0 })?.port
+    }
+
+    /// 兜底：服务清单里没直接暴露该服务时，走「lockdownd over RSD」再问一次端口。
+    /// iOS 17 上 lockdownd 也能通过 RSD 隧道访问，StartService 往往还能给出端口。
+    public func startServiceViaLockdown(_ name: String) -> (port: UInt16, note: String) {
+        guard let adapter, let handshake else { return (0, "lockdown 兜底：隧道未就绪") }
+        guard let connectRSD = symbols.lockdowndConnectRSD else {
+            return (0, "lockdown 兜底：宿主未导出 lockdownd_connect_rsd")
+        }
+        guard let startService = symbols.lockdowndStartService else {
+            return (0, "lockdown 兜底：宿主未导出 lockdownd_start_service")
+        }
+
+        var client: UnsafeMutableRawPointer?
+        let connectError = connectRSD(adapter, handshake, &client)
+        if let connectError {
+            return (0, "lockdown 兜底：lockdownd_connect_rsd 失败（\(ffi.sharedDescribe(connectError) ?? "未知")）")
+        }
+        guard let client else { return (0, "lockdown 兜底：客户端为空") }
+
+        var port: UInt16 = 0
+        var ssl = false
+        let startError = startService(client, name, &port, &ssl)
+        if let startError {
+            return (0, "lockdown 兜底：start_service 失败（\(ffi.sharedDescribe(startError) ?? "未知")）")
+        }
+        if ssl { return (0, "lockdown 兜底：\(name) 要求 SSL，当前实现不支持") }
+        if port == 0 { return (0, "lockdown 兜底：start_service 返回端口 0") }
+        TraceLog.step("RSD：lockdown 兜底拿到端口 \(port)")
+        return (port, "lockdown 兜底：\(name) → 端口 \(port)")
+    }
+
+    // MARK: 打开服务流
+
+    public func openStream(port: UInt16) throws -> UnsafeMutableRawPointer {
+        guard let adapter else {
+            throw IDeviceError(code: -1, subCode: 0, message: "RSD 隧道未就绪")
+        }
+        guard let connect = symbols.adapterConnect else {
+            throw IDeviceError(code: -1, subCode: 0, message: "宿主未导出 adapter_connect")
+        }
+        TraceLog.step("RSD：adapter_connect(\(port))")
+        var stream: UnsafeMutableRawPointer?
+        let error = connect(adapter, port, &stream)
+        if let error {
+            throw IDeviceError(code: -1, subCode: 0,
+                               message: "连接服务端口 \(port) 失败：\(ffi.sharedDescribe(error) ?? "未知")")
+        }
+        guard let stream else {
+            throw IDeviceError(code: -1, subCode: 0, message: "连接服务端口 \(port) 失败：无返回句柄")
+        }
+        TraceLog.step("RSD：服务流已打开")
+        return stream
+    }
+
+    public func send(_ data: Data, on stream: UnsafeMutableRawPointer) throws {
+        guard let send = symbols.adapterSend else {
+            throw IDeviceError(code: -1, subCode: 0, message: "宿主未导出 adapter_send")
+        }
+        let error = data.withUnsafeBytes { raw -> UnsafeMutablePointer<IdeviceFfiErrorC>? in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
+            return send(stream, base, UInt(data.count))
+        }
+        if let error {
+            throw IDeviceError(code: -1, subCode: 0,
+                               message: "写入定位服务失败：\(ffi.sharedDescribe(error) ?? "未知")")
+        }
+    }
+
+    /// 关闭服务流。**不释放** adapter / handshake：
+    /// Rust 侧对象在失败路径上 Drop 会 unwrap 失败直接 abort 整个宿主进程，
+    /// 每次漏两个句柄比闪退划算（同 SelfMadeLocationSimulation 的处理）。
+    public func closeStream(_ stream: UnsafeMutableRawPointer?) {
+        guard let stream else { return }
+        if let close = symbols.adapterStreamClose {
+            _ = close(stream)
+            TraceLog.step("RSD：服务流已关闭（保留隧道句柄）")
+        }
+    }
+
+    public var isOpen: Bool { adapter != nil && handshake != nil }
+}
+
+// MARK: - DeviceLink 实现
+
+/// 走 RSD + com.apple.dt.simulatelocation 的定位链路。
+///
+/// 线程纪律：idevice.h 明确写了「adapter 与其 stream 必须在同一个线程使用，
+/// 句柄不是线程安全的」。建链在后台线程、定时下发在主线程，所以这里把所有
+/// adapter 操作都压到一条专用串行队列上（用 async + 信号量，保证真的换到
+/// 队列自己的线程，而不是 libdispatch 的 inline 优化）。
+public final class RSDLocationLink: DeviceLink {
+
+    public let kind: DeviceLinkKind = .rsd
+
+    private let queue = DispatchQueue(label: "wrappin.rsd.link")
+    private var tunnel: RSDTunnel?
+    private var stream: UnsafeMutableRawPointer?
+
+    public init() {}
+
+    public var isConnected: Bool { stream != nil }
+
+    // MARK: 串行化
+
+    private func perform<T>(_ body: @escaping () throws -> T) -> Result<T, Error> {
+        var output: Result<T, Error> = .failure(IDeviceError(code: -1, subCode: 0, message: "RSD 链路未就绪"))
+        let sem = DispatchSemaphore(value: 0)
+        queue.async {
+            output = Result { try body() }
+            sem.signal()
+        }
+        sem.wait()
+        return output
+    }
+
+    // MARK: 连接
+
+    public func connect(pairing: Data, host: String, port: UInt16, hostname: String) throws {
+        // host / port 参数在 RSD 路线上没有意义：端口必须靠 mDNS 现查
+        try perform { try self.connectOnQueue(pairing: pairing, hostname: hostname) }.get()
+    }
+
+    private func connectOnQueue(pairing: Data, hostname: String) throws {
+        disconnectOnQueue()
+
+        guard let tunnel = RSDTunnel.open(pairing: pairing, hostname: hostname) else {
+            throw IDeviceError(code: -1, subCode: 0,
+                               message: "RSD 隧道建立失败\n\(RSDTunnel.lastFailure)")
+        }
+        self.tunnel = tunnel
+
+        var target = tunnel.port(of: "com.apple.dt.simulatelocation")
+        if target == nil {
+            // 清单里没有就直接问 lockdownd 要一次
+            let attempt = tunnel.startServiceViaLockdown("com.apple.dt.simulatelocation")
+            TraceLog.step("RSD：\(attempt.note)")
+            if attempt.port != 0 { target = attempt.port }
+        }
+
+        guard let svcPort = target else {
+            // 只剩 dtservicehub 时说明要走 DTX，把清单原样抛出来
+            var message = "设备没有可直连的 com.apple.dt.simulatelocation 服务"
+            message += "\n隧道：\(tunnel.endpointText)"
+            message += "\n" + tunnel.locationServiceLines().joined(separator: "\n")
+            throw IDeviceError(code: -1, subCode: 0, message: message)
+        }
+        TraceLog.step("RSD：定位服务端口 \(svcPort)")
+        stream = try tunnel.openStream(port: svcPort)
+        TraceLog.step("RSD：连接完成")
+    }
+
+    // MARK: 下发
+
+    public func setLocation(_ coordinate: SimCoordinate) throws {
+        let target = coordinate.deviceCoordinate
+        try setLocation(latitude: target.latitude, longitude: target.longitude)
+    }
+
+    public func setLocation(latitude: Double, longitude: Double) throws {
+        let payload = String(format: "%.6f,%.6f", latitude, longitude)
+        try perform { try self.sendOnQueue(Self.frame(command: 0, payload: payload)) }.get()
+    }
+
+    public func clearLocation() throws {
+        // 没连上时静默返回：用户只是想恢复真实位置，不该报错
+        guard isConnected else { return }
+        try perform { try self.sendOnQueue(Self.frame(command: 1, payload: "")) }.get()
+    }
+
+    private func sendOnQueue(_ data: Data) throws {
+        guard let tunnel, let stream else {
+            throw IDeviceError(code: -1, subCode: 0, message: "定位模拟服务未连接")
+        }
+        try tunnel.send(data, on: stream)
+    }
+
+    // MARK: 断开
+
+    public func disconnect() {
+        _ = perform { self.disconnectOnQueue() }
+    }
+
+    private func disconnectOnQueue() {
+        tunnel?.closeStream(stream)
+        stream = nil
+        tunnel = nil
+    }
+
+    deinit {
+        // deinit 里不能再往队列丢任务（会把 self 又留住），直接关流
+        tunnel?.closeStream(stream)
+    }
+
+    /// `[cmd u32 BE][len u32 BE][payload]`
+    private static func frame(command: UInt32, payload: String) -> Data {
+        var data = Data()
+        var cmd = command.bigEndian
+        withUnsafeBytes(of: &cmd) { data.append(contentsOf: $0) }
+        let bytes = Array(payload.utf8)
+        var length = UInt32(bytes.count).bigEndian
+        withUnsafeBytes(of: &length) { data.append(contentsOf: $0) }
+        data.append(contentsOf: bytes)
+        return data
+    }
+}

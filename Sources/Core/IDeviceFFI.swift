@@ -81,6 +81,11 @@ typealias FnErrServiceArray = @convention(c) (UnsafeMutableRawPointer?, UnsafeMu
 typealias FnErrGetValue = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafeMutablePointer<UnsafeMutableRawPointer?>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
 typealias FnErrStartService = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafeMutablePointer<UInt16>?, UnsafeMutablePointer<Bool>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
 
+// RSD 隧道里的裸流（adapter_connect 拿到的服务连接）
+typealias FnErrAdapterConnect = @convention(c) (UnsafeMutableRawPointer?, UInt16, UnsafeMutablePointer<UnsafeMutableRawPointer?>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
+typealias FnErrSend = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<UInt8>?, UInt) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
+typealias FnErrRecv = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutablePointer<UInt8>?, UnsafeMutablePointer<UInt>?, UInt) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
+
 typealias FnPlistToXML = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?, UnsafeMutablePointer<UInt32>?) -> Void
 typealias FnPlistToBin = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?, UnsafeMutablePointer<UInt32>?) -> Void
 typealias FnPlistFree = @convention(c) (UnsafeMutableRawPointer?) -> Void
@@ -102,6 +107,13 @@ struct IDeviceSymbols {
     var adapterFree: FnVoidHandle?
     var rsdHandshakeFree: FnVoidHandle?
 
+    // RSD 隧道内的裸流读写
+    var adapterConnect: FnErrAdapterConnect?
+    var adapterSend: FnErrSend?
+    var adapterRecv: FnErrRecv?
+    var adapterStreamClose: FnErrVoidHandle?
+    var adapterClose: FnErrVoidHandle?
+
     // RSD 服务查询
     var rsdServiceAvailable: FnErrServiceAvailable?
     var rsdGetServiceInfo: FnErrServiceInfo?
@@ -120,6 +132,7 @@ struct IDeviceSymbols {
     var tcpProviderNew: FnErrProviderNew?
     var providerFree: FnVoidHandle?
     var lockdowndConnect: FnErrHandleOut?
+    var lockdowndConnectRSD: FnErrHandleHandle?
     var lockdowndClientFree: FnVoidHandle?
     var lockdowndGetValue: FnErrGetValue?
     var lockdowndStartService: FnErrStartService?
@@ -158,6 +171,8 @@ public struct IDeviceCapabilities {
     public var lockdownLocationSim: Bool { availableGroups.contains("lockdown_sim") }
     /// 隧道能建：pairing 组已包含 rp_pairing_file_* + tunnel_create_rppairing 等
     public var canBuildTunnel: Bool { availableGroups.contains("pairing") && availableGroups.contains("core") }
+    /// RSD 隧道内的服务直连可用（adapter_connect + rsd_get_services）
+    public var canUseRSDStream: Bool { canBuildTunnel && availableGroups.contains("rsd_stream") }
     public var canUseLockdown: Bool {
         canBuildTunnel && availableGroups.contains("tcp_provider") && availableGroups.contains("lockdown")
     }
@@ -296,6 +311,12 @@ public final class IDeviceFFI {
         s.adapterFree = sym("adapter_free").map { unsafeBitCast($0, to: FnVoidHandle.self) }
         s.rsdHandshakeFree = sym("rsd_handshake_free").map { unsafeBitCast($0, to: FnVoidHandle.self) }
 
+        s.adapterConnect = sym("adapter_connect").map { unsafeBitCast($0, to: FnErrAdapterConnect.self) }
+        s.adapterSend = sym("adapter_send").map { unsafeBitCast($0, to: FnErrSend.self) }
+        s.adapterRecv = sym("adapter_recv").map { unsafeBitCast($0, to: FnErrRecv.self) }
+        s.adapterStreamClose = sym("adapter_stream_close").map { unsafeBitCast($0, to: FnErrVoidHandle.self) }
+        s.adapterClose = sym("adapter_close").map { unsafeBitCast($0, to: FnErrVoidHandle.self) }
+
         s.rsdServiceAvailable = sym("rsd_service_available").map { unsafeBitCast($0, to: FnErrServiceAvailable.self) }
         s.rsdGetServiceInfo = sym("rsd_get_service_info").map { unsafeBitCast($0, to: FnErrServiceInfo.self) }
         s.rsdGetServices = sym("rsd_get_services").map { unsafeBitCast($0, to: FnErrServiceArray.self) }
@@ -311,6 +332,7 @@ public final class IDeviceFFI {
         s.tcpProviderNew = sym("idevice_tcp_provider_new").map { unsafeBitCast($0, to: FnErrProviderNew.self) }
         s.providerFree = sym("idevice_provider_free").map { unsafeBitCast($0, to: FnVoidHandle.self) }
         s.lockdowndConnect = sym("lockdownd_connect").map { unsafeBitCast($0, to: FnErrHandleOut.self) }
+        s.lockdowndConnectRSD = sym("lockdownd_connect_rsd").map { unsafeBitCast($0, to: FnErrHandleHandle.self) }
         s.lockdowndClientFree = sym("lockdownd_client_free").map { unsafeBitCast($0, to: FnVoidHandle.self) }
         s.lockdowndGetValue = sym("lockdownd_get_value").map { unsafeBitCast($0, to: FnErrGetValue.self) }
         s.lockdowndStartService = sym("lockdownd_start_service").map { unsafeBitCast($0, to: FnErrStartService.self) }
@@ -388,6 +410,9 @@ public final class IDeviceFFI {
         lines.append(caps.lockdownLocationSim
                      ? "Lockdown 定位封装：可用"
                      : "Lockdown 定位封装：宿主未编译（缺 lockdown_location_simulation_*）")
+        lines.append(caps.canUseRSDStream
+                     ? "RSD 服务直连：可用（adapter_connect + rsd_get_services 齐备）"
+                     : "RSD 服务直连：不可用（缺 adapter_* 或 rsd_get_services）")
         lines.append(caps.canUseLockdown
                      ? "自建协议前提：满足（provider + lockdownd 齐备）"
                      : "自建协议前提：不足")

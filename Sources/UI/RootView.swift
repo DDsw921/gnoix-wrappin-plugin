@@ -574,6 +574,12 @@ public struct RootView: View {
                     HStack {
                         Text("连接步骤轨迹")
                         Spacer()
+                        Button("复制") {
+                            let report = "=== 诊断日志 ===\n" + vm.diagnostics
+                                + "\n\n=== 连接步骤轨迹 ===\n" + TraceLog.text
+                            UIPasteboard.general.string = report
+                        }
+                        .font(.system(size: 12))
                         Button("清空") {
                             TraceLog.clear()
                             vm.previousCrash = nil
