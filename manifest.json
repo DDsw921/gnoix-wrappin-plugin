@@ -1,0 +1,10 @@
+{
+  "id": "wrappin.location",
+  "name": "模拟定位",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "entryClass": "WrapPinLocationPlugin",
+  "binaryPath": "WrapPinLocation.framework/WrapPinLocation",
+  "author": "WrapPin feature port for Gnoix",
+  "details": "把 WrapPin 的端内模拟定位能力做成 Gnoix 插件：地图选点 / 搜索 / 收藏 / 历史 / 步行与驾车路线 / GPX 轨迹 / 摇杆微调 / 恢复真实位置。复用宿主自带的 IDevice.framework（RPPairing 隧道 + DVT LocationSimulation），不依赖电脑、不依赖外部签名。"
+}

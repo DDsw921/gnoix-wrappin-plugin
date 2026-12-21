@@ -1,0 +1,5 @@
+build/
+.ci/
+*.zip
+.DS_Store
+xcuserdata/

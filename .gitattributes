@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.sh text eol=lf
+*.swift text eol=lf
+*.yml text eol=lf
+*.json text eol=lf
+*.plist text eol=lf

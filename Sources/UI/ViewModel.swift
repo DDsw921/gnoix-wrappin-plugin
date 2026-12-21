@@ -1,0 +1,306 @@
+//
+//  ViewModel.swift
+//  WrapPinLocation
+//
+//  视图层状态聚合：把会话、搜索、收藏、路线编排成一个 ObservableObject，
+//  视图只读属性 + 调方法，不直接碰 FFI / 网络。
+//
+
+import Foundation
+import SwiftUI
+import MapKit
+import Combine
+
+@MainActor
+public final class WrapPinViewModel: ObservableObject {
+
+    // MARK: 依赖
+
+    public let session: LocationSession
+    public let favourites: FavouritesStore
+    public let geocoding: GeocodingService
+    public let pairing: PairingStore
+    public let tunnel: TunnelController
+    private let preferences: GnoixPreferencesProviding
+    private let logger: GnoixLogging
+
+    // MARK: 选择与搜索
+
+    @Published public var searchText: String = ""
+    @Published public var results: [Place] = []
+    @Published public var isSearching = false
+    @Published public var searchError: String?
+    @Published public var selectedPlace: Place?
+    @Published public var scope: SearchScope = .domestic
+    @Published public var coordinateMode: CoordinateMode = .wgs84
+
+    // MARK: 路线
+
+    @Published public var routePoints: [RoutePoint] = []
+    @Published public var routeKind: RouteKind = .straightLine
+    @Published public var speedPreset: SpeedSetting.Preset = .normal
+    @Published public var customSpeed: Double = 20
+    @Published public var previewPath: RoutePath?
+    @Published public var isBuildingRoute = false
+    @Published public var routeError: String?
+
+    // MARK: 面板
+
+    @Published public var camera: MapCameraPosition = .automatic
+    @Published public var showPairingSheet = false
+    @Published public var showRoutePanel = false
+    @Published public var showSavedPlaces = false
+    @Published public var pairingRecord: PairingRecord?
+    @Published public var diagnostics: String = ""
+    @Published public var keepAliveEnabled: Bool
+
+    private var cancellables: Set<AnyCancellable> = []
+
+    public init(context: GnoixModuleContext) {
+        self.preferences = context.preferences
+        self.logger = context.logger
+
+        let pairingStore = PairingStore(preferences: context.preferences, logger: context.logger)
+        let tunnelController = TunnelController(preferences: context.preferences, logger: context.logger)
+        self.pairing = pairingStore
+        self.tunnel = tunnelController
+        self.favourites = FavouritesStore(storage: context.storage, logger: context.logger)
+        self.geocoding = GeocodingService(preferences: context.preferences, logger: context.logger)
+        self.session = LocationSession(preferences: context.preferences,
+                                       logger: context.logger,
+                                       tunnel: tunnelController,
+                                       pairingStore: pairingStore)
+        self.keepAliveEnabled = context.preferences.bool(forKey: "wrappin.keepAlive")
+        self.coordinateMode = CoordinateMode(rawValue: context.preferences.string(forKey: "wrappin.coordinateMode") ?? "wgs84") ?? .wgs84
+        self.scope = SearchScope(rawValue: context.preferences.string(forKey: "wrappin.searchScope") ?? "domestic") ?? .domestic
+        self.pairingRecord = pairingStore.load()
+
+        // 把会话状态转发给视图（LocationSession 自身也是 ObservableObject，这里做一次桥接）
+        session.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+    }
+
+    // MARK: 生命周期
+
+    public func onAppear() {
+        _ = IDeviceFFI.shared.prepare()
+        pairingRecord = pairing.load()
+        let probe = tunnel.probe()
+        logger.log("[WrapPin] 通道探测：\(probe.label)", level: .info, tag: "tunnel")
+    }
+
+    public func onDisappear() {
+        // 离开 Tab 不停止模拟：WrapPin 的语义是「切到别的 App 继续跑」。
+        // 只有用户主动停止或宿主卸载模块时才恢复真实位置。
+    }
+
+    public func unload() {
+        session.reset()
+    }
+
+    // MARK: 搜索
+
+    public func runSearch() async {
+        let query = searchText
+        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        isSearching = true
+        searchError = nil
+        defer { isSearching = false }
+        do {
+            let places = try await geocoding.search(query: query, scope: scope, mode: coordinateMode)
+            results = places
+            favourites.recordSearch(query)
+            if let first = places.first {
+                selectedPlace = first
+                camera = .region(MKCoordinateRegion(center: first.coordinate.clCoordinate,
+                                                    latitudinalMeters: 2500, longitudinalMeters: 2500))
+            }
+        } catch {
+            searchError = error.localizedDescription
+            results = []
+        }
+    }
+
+    public func pickOnMap(_ coordinate: CLLocationCoordinate2D) {
+        let sim = SimCoordinate(latitude: coordinate.latitude, longitude: coordinate.longitude, mode: coordinateMode)
+        let place = Place(name: "地图选点", detail: sim.formatted(5), coordinate: sim)
+        selectedPlace = place
+        Task {
+            let enriched = await geocoding.reverse(sim)
+            selectedPlace = Place(name: enriched.name, detail: enriched.detail, coordinate: sim)
+        }
+    }
+
+    public var speedSetting: SpeedSetting {
+        if speedPreset == .custom {
+            return SpeedSetting(preset: .custom, kmh: customSpeed)
+        }
+        return SpeedSetting(preset: speedPreset)
+    }
+
+    // MARK: 收藏
+
+    public func addFavourite(_ place: Place) {
+        favourites.addFavourite(name: place.name, coordinate: place.coordinate)
+        logger.log("[WrapPin] 已收藏 \(place.displayTitle)", level: .info, tag: "favourite")
+    }
+
+    public func startFavourite(_ favourite: Favourite) {
+        let place = Place(name: favourite.name, detail: favourite.coordinate.formatted(5), coordinate: favourite.coordinate)
+        Task {
+            await session.startFixed(place)
+            if session.state.isActive {
+                favourites.recordHistory(name: place.name, coordinate: place.coordinate)
+            }
+        }
+    }
+
+    // MARK: 定点
+
+    public func startFixedAtSelection() async {
+        guard let place = selectedPlace else { return }
+        await session.startFixed(place)
+        if session.state.isActive {
+            favourites.recordHistory(name: place.displayTitle, coordinate: place.coordinate)
+        }
+    }
+
+    public func moveActiveSessionToSelection() {
+        guard let place = selectedPlace else { return }
+        session.moveTo(place)
+    }
+
+    // MARK: 路线编排
+
+    public func addSelectionToRoute() {
+        guard let place = selectedPlace else { return }
+        routePoints.append(RoutePoint(place: place))
+        previewPath = nil
+    }
+
+    public func removeRoutePoint(_ id: UUID) {
+        routePoints.removeAll { $0.id == id }
+        previewPath = nil
+    }
+
+    public func moveRoutePoint(from source: IndexSet, to destination: Int) {
+        routePoints.move(fromOffsets: source, toOffset: destination)
+        previewPath = nil
+    }
+
+    public func clearRoute() {
+        routePoints = []
+        previewPath = nil
+    }
+
+    public func buildRoutePreview() async {
+        guard routePoints.count >= 2 else {
+            routeError = RouteBuildError.notEnoughPoints.localizedDescription
+            return
+        }
+        isBuildingRoute = true
+        routeError = nil
+        defer { isBuildingRoute = false }
+
+        let coordinates = routePoints.map { $0.place.coordinate }
+        do {
+            switch routeKind {
+            case .straightLine:
+                previewPath = try RouteBuilder.straightLine(points: coordinates)
+            case .walking:
+                previewPath = try await RouteBuilder.roadRoute(points: coordinates, kind: .walking, transportType: .walking)
+            case .driving:
+                previewPath = try await RouteBuilder.roadRoute(points: coordinates, kind: .driving, transportType: .automobile)
+            }
+        } catch {
+            routeError = error.localizedDescription
+            previewPath = nil
+        }
+    }
+
+    public func startRoute() async {
+        if previewPath == nil { await buildRoutePreview() }
+        guard let path = previewPath else { return }
+        await session.startRoute(path: path, kind: routeKind, speed: speedSetting)
+    }
+
+    public func saveCurrentRoute() {
+        guard let path = previewPath else { return }
+        let name = routePoints.first?.place.displayTitle ?? "路线"
+        favourites.saveRoute(name: "→ \(name)", points: path.coordinates, kind: routeKind)
+    }
+
+    public func loadSavedRoute(_ route: SavedRoute) {
+        routeKind = route.kind
+        routePoints = route.points.map { coordinate in
+            RoutePoint(place: Place(name: coordinate.formatted(4), detail: "", coordinate: coordinate))
+        }
+        previewPath = RoutePath(coordinates: route.points)
+        showRoutePanel = true
+    }
+
+    // MARK: 会话控制
+
+    public func stopAndRestore() async {
+        await session.stopAndRestore()
+    }
+
+    public func togglePause() {
+        switch session.state {
+        case .route:
+            session.pause()
+        case .paused:
+            session.resume()
+        default:
+            break
+        }
+    }
+
+    public func runConnectionCheck() async {
+        var lines: [String] = []
+        lines.append("IDevice.framework：\(IDeviceFFI.shared.isAvailable ? "已加载" : "不可用")")
+        if let path = IDeviceFFI.shared.loadedPath { lines.append("路径：\(path)") }
+        lines.append("配对记录：\(pairingRecord?.summary ?? "未导入")")
+
+        let probe = tunnel.probe()
+        lines.append("通道：\(probe.label)")
+        let link = LinkProbe.canConnect(host: TunnelController.loopbackHost,
+                                        port: TunnelController.remotePairingPort,
+                                        timeout: 1.0)
+        lines.append("49152：\(link.ok ? "可达" : link.reason)")
+        let lockdown = LinkProbe.canConnect(host: TunnelController.loopbackHost,
+                                            port: TunnelController.lockdownPort,
+                                            timeout: 1.0)
+        lines.append("62078：\(lockdown.ok ? "可达" : lockdown.reason)")
+        lines.append("会话状态：\(session.state.label)")
+        if let error = session.lastError { lines.append("最近错误：\(error)") }
+
+        diagnostics = lines.joined(separator: "\n")
+    }
+
+    // MARK: 设置持久化
+
+    public func persistPreferences() {
+        preferences.set(coordinateMode.rawValue, forKey: "wrappin.coordinateMode")
+        preferences.set(scope.rawValue, forKey: "wrappin.searchScope")
+        preferences.set(keepAliveEnabled, forKey: "wrappin.keepAlive")
+    }
+
+    public func string(for key: String) -> String {
+        preferences.string(forKey: key) ?? ""
+    }
+
+    public func setString(_ value: String, for key: String) {
+        preferences.set(value, forKey: key)
+    }
+
+    public func bool(for key: String, default fallback: Bool = false) -> Bool {
+        if preferences.object(forKey: key) == nil { return fallback }
+        return preferences.bool(forKey: key)
+    }
+
+    public func setBool(_ value: Bool, for key: String) {
+        preferences.set(value, forKey: key)
+    }
+}

@@ -1,0 +1,97 @@
+name: build-plugin
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - '.ci-ready'
+  workflow_dispatch:
+
+env:
+  GNOIX_REPO: https://github.com/oilycn/Gnoix.git
+  GNOIX_REF: df1721a47e8ef39b04d91a8a9828fdfd04718ea0
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: 还原源码（bootstrap 分片）
+        run: |
+          set -euo pipefail
+          if compgen -G "bootstrap/part-*.b64" > /dev/null; then
+            cat bootstrap/part-*.b64 | base64 -d > /tmp/src.tar.bz2
+            echo "tarball sha256 = $(shasum -a 256 /tmp/src.tar.bz2 | cut -d' ' -f1)"
+            mkdir -p /tmp/src && tar xjf /tmp/src.tar.bz2 -C /tmp/src
+            cp -R /tmp/src/plugin/. .
+            echo "源码已展开"
+          fi
+          echo "Swift 文件数：$(find Sources -name '*.swift' | wc -l | tr -d ' ')"
+
+      - name: 回写源码到 main（仅首次，让仓库可读）
+        continue-on-error: true
+        run: |
+          if [ -d Sources ]; then
+            git config user.name "gnoix-ci"
+            git config user.email "ci@users.noreply.github.com"
+            git add -A Sources Build tools manifest.json README.md .gitignore
+            git commit -m "materialize sources from bootstrap" || exit 0
+            git push origin HEAD:main || true
+          fi
+
+      - name: 工具链
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          pod --version
+
+      - name: 缓存宿主契约层
+        uses: actions/cache@v4
+        with:
+          path: .ci/gnoix/build
+          key: pluginkit-${{ env.GNOIX_REF }}-v1
+
+      - name: 编译 + 打包
+        run: |
+          set +e
+          ./tools/ci_build.sh > /tmp/build.log 2>&1
+          RC=$?
+          echo "exit=$RC" >> /tmp/build.log
+          tail -80 /tmp/build.log
+          exit $RC
+
+      - name: 回传产物到 artifact 分支
+        if: always()
+        run: |
+          set -u
+          mkdir -p out && rm -f out/*
+          if [ -f /tmp/build.log ]; then cp /tmp/build.log out/build.log; else echo "no log" > out/build.log; fi
+          if [ -f build/WrapPinLocation.gnoixplugin.zip ]; then
+            openssl base64 -A -in build/WrapPinLocation.gnoixplugin.zip -out /tmp/a.b64
+            split -b 150000 /tmp/a.b64 out/part-
+            SZ=$(stat -f%z build/WrapPinLocation.gnoixplugin.zip)
+            SH=$(shasum -a 256 build/WrapPinLocation.gnoixplugin.zip | cut -d' ' -f1)
+            printf 'status=OK\nsize=%s\nsha256=%s\n' "$SZ" "$SH" > out/DONE
+          else
+            printf 'status=FAILED\n' > out/DONE
+          fi
+          git config user.name "gnoix-ci"
+          git config user.email "ci@users.noreply.github.com"
+          git checkout -B artifact
+          git add -f out
+          git commit -m "artifact $(date -u +%FT%TZ)" || true
+          git push -f origin artifact
+
+      - name: 上传 artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: WrapPinLocation.gnoixplugin
+          path: build/WrapPinLocation.gnoixplugin.zip
+          if-no-files-found: warn
