@@ -64,10 +64,16 @@ public struct RootView: View {
         GeometryReader { geometry in
             ZStack(alignment: .top) {
                 mapLayer
-                topOverlay(availableHeight: geometry.size.height)
+                // 精确选点时整屏只留「取消 / 准星 / 确认选点」（对齐 WrapPin：
+                // 顶部搜索、右侧控件列、底部卡片全部让位）
+                if !isPreciselyPicking {
+                    topOverlay(availableHeight: geometry.size.height)
+                }
                 precisionOverlay
-                mapControls
-                bottomDock(availableHeight: geometry.size.height)
+                if !isPreciselyPicking {
+                    mapControls
+                    bottomDock(availableHeight: geometry.size.height)
+                }
                 crashRecoveryOverlay
             }
         }
@@ -602,60 +608,71 @@ public struct RootView: View {
     private var precisionOverlay: some View {
         if isPreciselyPicking {
             ZStack {
-                VStack(spacing: 6) {
-                    Image(systemName: "scope")
-                        .font(.system(size: 36, weight: .light))
-                        .foregroundStyle(.white)
-                        .shadow(color: .black.opacity(0.5), radius: 3, y: 1)
-                    Circle()
-                        .fill(.white)
-                        .frame(width: 5, height: 5)
-                        .shadow(color: .black.opacity(0.5), radius: 2, y: 1)
+                // 左上：取消
+                VStack(spacing: 0) {
+                    HStack(spacing: 0) {
+                        Button {
+                            cancelPrecisionSelection()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 11, weight: .bold))
+                                Text("取消")
+                                    .font(.system(size: 14, weight: .semibold))
+                            }
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 16)
+                            .frame(height: 40)
+                            .liquidGlassControl(in: Capsule())
+                        }
+                        .wrapPinGlassButtonStyle()
+                        .accessibilityLabel("取消精确选点")
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    Spacer(minLength: 0)
                 }
-                .allowsHitTesting(false)
 
+                // 屏幕正中：准星。拖动地图时它不动，所以「相机中心」就是选中的点。
+                PrecisionCrosshair()
+                    .allowsHitTesting(false)
+
+                // 右下：确认选点
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
-                    precisionBar
-                        .padding(.bottom, bottomDockHeight + 20)
+                    HStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        Button {
+                            confirmPrecisionSelection()
+                        } label: {
+                            Text("确认选点")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(canConfirmPrecision ? Color.primary : Color.secondary)
+                                .padding(.horizontal, 24)
+                                .frame(height: 46)
+                                .liquidGlassControl(in: Capsule())
+                        }
+                        .wrapPinGlassButtonStyle()
+                        .disabled(!canConfirmPrecision)
+                        .accessibilityLabel("确认选点")
+                    }
+                    .padding(.trailing, 16)
+                    .padding(.bottom, 24)
                 }
             }
+            .transition(.opacity)
         }
     }
 
-    private var precisionBar: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "hand.draw")
-                .font(.system(size: 13))
-                .foregroundStyle(.blue)
-            Text("拖动地图，把准星对准要模拟的位置")
-                .font(.system(size: 13))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            Spacer(minLength: 8)
-            Button("取消") {
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                    isPreciselyPicking = false
-                }
-            }
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(.secondary)
+    private var canConfirmPrecision: Bool {
+        mapCenter != nil || vm.camera.region != nil
+    }
 
-            Button {
-                confirmPrecisionSelection()
-            } label: {
-                Text("确定")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 12)
-                    .frame(height: 30)
-                    .background(Color.blue, in: Capsule())
-            }
-            .disabled(mapCenter == nil)
+    private func cancelPrecisionSelection() {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+            isPreciselyPicking = false
         }
-        .padding(.horizontal, 14)
-        .frame(height: 48)
-        .liquidGlassSurface(in: Capsule(), prominentShadow: true)
     }
 
     // MARK: 底部卡片
@@ -1292,5 +1309,26 @@ extension WrapPinViewModel {
         case "hybrid": return .hybrid
         default: return .standard
         }
+    }
+}
+
+// MARK: - 精确选点准星
+
+/// 屏幕中心的准星（对齐 WrapPin 的 PrecisionMapPicker 中心标记）：
+/// 一颗 64pt 玻璃圆 + scope 符号，拖动地图时它固定不动。
+private struct PrecisionCrosshair: View {
+
+    var body: some View {
+        Image(systemName: "scope")
+            .font(.system(size: 28, weight: .regular))
+            .foregroundStyle(.white)
+            .frame(width: 64, height: 64)
+            .liquidGlassControl(in: Circle())
+            .overlay(alignment: .center) {
+                Circle()
+                    .fill(.white)
+                    .frame(width: 4, height: 4)
+            }
+            .accessibilityHidden(true)
     }
 }
