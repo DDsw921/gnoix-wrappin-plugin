@@ -1,0 +1,484 @@
+//
+//  DTXSession.swift
+//  WrapPinLocation
+//
+//  iOS 17+ 通过 `com.apple.instruments.dtservicehub` 走 DTX 协议修改设备位置。
+//
+//  为什么是这一条路（v1.0.16 真机 85 个服务清单坐实）：
+//    - 清单里没有 `com.apple.dt.simulatelocation`
+//    - `com.apple.instruments.dtservicehub` 在清单里 **不带 [remoteXPC]**
+//      → 直接用 adapter_connect(adapter, port) 就是裸字节流，不需要 HTTP/2 + RemoteXPC
+//    - WrapPin 二进制字符串也印证了同一条链路：
+//        com.apple.instruments.dtservicehub
+//        com.apple.instruments.server.services.LocationSimulation
+//        simulateLocationWithLatitude:longitude:
+//        stopLocationSimulation
+//
+//  线格式（与 pymobiledevice3 / WrapPin 一致，全部小端）：
+//    Fragment header (32 B):
+//      u32 magic = 0x1F3D5B79
+//      u32 header_size = 32
+//      u16 index, u16 count
+//      u32 data_size
+//      u32 identifier        (请求递增，回复沿用)
+//      u32 conversation_index (0 = 请求/通知，1 = 回复)
+//      i32 channel_code      (0 = 控制通道，1 = 定位服务通道)
+//      u32 flags             (bit0 = EXPECTS_REPLY)
+//    Body:
+//      u8 msg_type (0=OK, 1=DATA, 2=DISPATCH, 3=OBJECT, 4=ERROR)
+//      u8 flags_a, u8 flags_b, u8 reserved
+//      u32 aux_size, u32 total_size, u32 flags
+//      [aux] [payload]
+//
+//    payload 是 NSKeyedArchiver 归档的对象（selector 字符串 / 参数字典 / NSNumber）；
+//    aux 是 DTX PrimitiveDictionary：
+//      u32 0x1F0, u32 0, u64 body_len, 然后每个参数 [u32 10 (PNull)] [primitive]
+//      普通对象参数为 PBuf：u32 2, u32 len, [NSKeyedArchive bytes]
+//
+//  线程纪律：所有读写都在 RSDLocationLink 的串行队列上执行，与 adapter 同线程。
+//
+
+import Foundation
+import Darwin
+
+// MARK: - 字节工具
+
+private func dtxAppendU16(_ value: UInt16, to out: inout Data) {
+    out.append(UInt8(truncatingIfNeeded: value))
+    out.append(UInt8(truncatingIfNeeded: value >> 8))
+}
+
+private func dtxAppendU32(_ value: UInt32, to out: inout Data) {
+    for shift in stride(from: 0, to: 32, by: 8) {
+        out.append(UInt8(truncatingIfNeeded: value >> shift))
+    }
+}
+
+private func dtxAppendU64(_ value: UInt64, to out: inout Data) {
+    for shift in stride(from: 0, to: 64, by: 8) {
+        out.append(UInt8(truncatingIfNeeded: value >> shift))
+    }
+}
+
+private func dtxReadU16(_ data: Data, _ offset: Int) -> UInt16 {
+    var value: UInt16 = 0
+    for index in 0..<2 {
+        value |= UInt16(data[offset + index]) << (index * 8)
+    }
+    return value
+}
+
+private func dtxReadU32(_ data: Data, _ offset: Int) -> UInt32 {
+    var value: UInt32 = 0
+    for index in 0..<4 {
+        value |= UInt32(data[offset + index]) << (index * 8)
+    }
+    return value
+}
+
+// MARK: - NSKeyedArchiver
+
+private enum DTXArchive {
+    /// 生成与 NSKeyedUnarchiver / bpylist2 兼容的归档字节
+    static func encode(_ value: Any) throws -> Data {
+        try NSKeyedArchiver.archivedData(withRootObject: value, requiringSecureCoding: false)
+    }
+}
+
+// MARK: - Aux 参数编码
+
+private enum DTXAux {
+    /// 位置参数列表：每个参数都是 NSKeyedArchive 编码后的 PBuf
+    static func buffers(_ items: [Data]) -> Data {
+        var body = Data()
+        for item in items {
+            dtxAppendU32(10, to: &body)                 // PNull（位置槽 key）
+            dtxAppendU32(2, to: &body)                  // PBuf
+            dtxAppendU32(UInt32(item.count), to: &body)
+            body.append(item)
+        }
+        return wrap(body)
+    }
+
+    /// `_requestChannelWithCode:identifier:` 专用：PInt32 + PBuf
+    static func int32ThenBuffer(_ code: Int32, _ buffer: Data) -> Data {
+        var body = Data()
+        dtxAppendU32(10, to: &body)                     // PNull
+        dtxAppendU32(3, to: &body)                      // PInt32
+        dtxAppendU32(UInt32(bitPattern: code), to: &body)
+        dtxAppendU32(10, to: &body)                     // PNull
+        dtxAppendU32(2, to: &body)                      // PBuf
+        dtxAppendU32(UInt32(buffer.count), to: &body)
+        body.append(buffer)
+        return wrap(body)
+    }
+
+    /// 无参数调用（如 stopLocationSimulation）
+    static let empty = Data()
+
+    private static func wrap(_ body: Data) -> Data {
+        var out = Data(capacity: 16 + body.count)
+        dtxAppendU32(0x1F0, to: &out)                   // PrimitiveDictionary 类型 + flags
+        dtxAppendU32(0, to: &out)                       // unknown_flags
+        dtxAppendU64(UInt64(body.count), to: &out)
+        out.append(body)
+        return out
+    }
+}
+
+// MARK: - 帧
+
+private struct DTXFrame {
+    enum MessageType: UInt8 {
+        case ok = 0
+        case data = 1
+        case dispatch = 2
+        case object = 3
+        case error = 4
+    }
+
+    var identifier: UInt32
+    var conversationIndex: UInt32
+    var channelCode: Int32
+    var flags: UInt32
+    var type: MessageType
+    var aux: Data
+    var payload: Data
+
+    static let magic: UInt32 = 0x1F3D5B79
+    static let headerSize: UInt32 = 32
+
+    func wireData() -> Data {
+        let bodySize = 16 + aux.count + payload.count
+        var out = Data(capacity: Int(Self.headerSize) + bodySize)
+        dtxAppendU32(Self.magic, to: &out)
+        dtxAppendU32(Self.headerSize, to: &out)
+        dtxAppendU16(0, to: &out)                       // index
+        dtxAppendU16(1, to: &out)                       // count
+        dtxAppendU32(UInt32(bodySize), to: &out)
+        dtxAppendU32(identifier, to: &out)
+        dtxAppendU32(conversationIndex, to: &out)
+        dtxAppendU32(UInt32(bitPattern: channelCode), to: &out)
+        dtxAppendU32(flags, to: &out)
+
+        out.append(type.rawValue)
+        out.append(0)                                   // flags_a
+        out.append(0)                                   // flags_b
+        out.append(0)                                   // reserved
+        dtxAppendU32(UInt32(aux.count), to: &out)
+        dtxAppendU32(UInt32(aux.count + payload.count), to: &out)
+        dtxAppendU32(0, to: &out)
+        out.append(aux)
+        out.append(payload)
+        return out
+    }
+}
+
+// MARK: - DTX 会话
+
+/// 一条建立在 `com.apple.instruments.dtservicehub` 端口上的 DTX 会话。
+///
+/// 生命周期：
+///   1. `open()`：adapter_connect → 能力握手 → 请求 LocationSimulation 通道
+///   2. `setLocation(latitude:longitude:)`：调 `simulateLocationWithLatitude:longitude:`
+///   3. `stop()`：调 `stopLocationSimulation` 恢复真实位置
+///   4. `close()`：关闭流
+public final class DTXSession {
+
+    private static let locationService = "com.apple.instruments.server.services.LocationSimulation"
+    private static let selectorCapabilities = "_notifyOfPublishedCapabilities:"
+    private static let selectorRequestChannel = "_requestChannelWithCode:identifier:"
+    private static let selectorSetLocation = "simulateLocationWithLatitude:longitude:"
+    private static let selectorStop = "stopLocationSimulation"
+
+    private let tunnel: RSDTunnel
+    private let symbols: IDeviceSymbols
+    private let ffi = IDeviceFFI.shared
+    private var stream: UnsafeMutableRawPointer?
+    private var nextIdentifier: UInt32 = 1
+
+    public private(set) var isReady = false
+    private var channelCode: Int32 = 1
+
+    init(tunnel: RSDTunnel, symbols: IDeviceSymbols) {
+        self.tunnel = tunnel
+        self.symbols = symbols
+    }
+
+    deinit {
+        if let stream { tunnel.closeStream(stream) }
+    }
+
+    // MARK: 打开
+
+    func open(port: UInt16) throws {
+        stream = try tunnel.openStream(port: port)
+        do {
+            try performHandshake()
+            try requestChannel(Self.locationService)
+            isReady = true
+            TraceLog.step("DTX：LocationSimulation 通道已就绪")
+        } catch {
+            tunnel.closeStream(stream)
+            stream = nil
+            throw error
+        }
+    }
+
+    /// 能力握手：双方各发一次 `_notifyOfPublishedCapabilities:`
+    private func performHandshake() throws {
+        let capabilities = try DTXArchive.encode([
+            "com.apple.private.DTXBlockCompression": 0,
+            "com.apple.private.DTXConnection": 1
+        ])
+        let frame = DTXFrame(identifier: nextId(),
+                             conversationIndex: 0,
+                             channelCode: 0,
+                             flags: 0,
+                             type: .dispatch,
+                             aux: DTXAux.buffers([capabilities]),
+                             payload: try DTXArchive.encode(Self.selectorCapabilities))
+        try send(frame)
+        TraceLog.step("DTX：已发送能力公告")
+
+        // 等设备广播它的能力字典（最多跳过 8 帧其他通知）
+        for _ in 0..<8 {
+            let incoming = try readFrame()
+            try ackIfNeeded(incoming)
+            guard incoming.conversationIndex == 0, incoming.channelCode == 0 else { continue }
+            let selector = Self.archivedSelector(incoming.payload) ?? "未知消息"
+            TraceLog.step("DTX：设备公告 \(selector)")
+            guard selector == Self.selectorCapabilities else { continue }
+            TraceLog.step("DTX：能力握手完成")
+            return
+        }
+        throw IDeviceError(code: -1, subCode: 0, message: "DTX 能力握手超时：设备没有广播 capabilities")
+    }
+
+    /// 请求打开 `com.apple.instruments.server.services.LocationSimulation` 通道
+    private func requestChannel(_ identifier: String) throws {
+        let identifierData = try DTXArchive.encode(identifier)
+        let id = nextId()
+        let frame = DTXFrame(identifier: id,
+                             conversationIndex: 0,
+                             channelCode: 0,
+                             flags: 1,                       // EXPECTS_REPLY
+                             type: .dispatch,
+                             aux: DTXAux.int32ThenBuffer(channelCode, identifierData),
+                             payload: try DTXArchive.encode(Self.selectorRequestChannel))
+        try send(frame)
+        TraceLog.step("DTX：请求通道 \(identifier)")
+
+        let reply = try waitReply(id)
+        switch reply.type {
+        case .ok, .object:
+            return
+        case .error:
+            throw IDeviceError(code: -1, subCode: 0,
+                               message: "DTX 打开定位通道被拒：\(describeErrorPayload(reply.payload))")
+        default:
+            throw IDeviceError(code: -1, subCode: 0, message: "DTX 通道请求收到异常回复（type=\(reply.type.rawValue)）")
+        }
+    }
+
+    // MARK: 定位操作
+
+    func setLocation(latitude: Double, longitude: Double) throws {
+        guard isReady, stream != nil else {
+            throw IDeviceError(code: -1, subCode: 0, message: "DTX 会话未就绪")
+        }
+        let lat = try DTXArchive.encode(NSNumber(value: latitude))
+        let lon = try DTXArchive.encode(NSNumber(value: longitude))
+        let id = nextId()
+        let frame = DTXFrame(identifier: id,
+                             conversationIndex: 0,
+                             channelCode: channelCode,
+                             flags: 1,
+                             type: .dispatch,
+                             aux: DTXAux.buffers([lat, lon]),
+                             payload: try DTXArchive.encode(Self.selectorSetLocation))
+        try send(frame)
+        let reply = try waitReply(id)
+        if reply.type == .error {
+            throw IDeviceError(code: -1, subCode: 0,
+                               message: "DTX 设置位置被拒：\(describeErrorPayload(reply.payload))")
+        }
+    }
+
+    func stop() throws {
+        guard isReady, stream != nil else { return }
+        let frame = DTXFrame(identifier: nextId(),
+                             conversationIndex: 0,
+                             channelCode: channelCode,
+                             flags: 0,
+                             type: .dispatch,
+                             aux: DTXAux.empty,
+                             payload: try DTXArchive.encode(Self.selectorStop))
+        try send(frame)
+    }
+
+    func close() {
+        isReady = false
+        if let stream {
+            tunnel.closeStream(stream)
+            self.stream = nil
+        }
+    }
+
+    // MARK: 收发
+
+    private func nextId() -> UInt32 {
+        let value = nextIdentifier
+        nextIdentifier &+= 1
+        return value
+    }
+
+    private func send(_ frame: DTXFrame) throws {
+        guard let stream, let send = symbols.adapterSend else {
+            throw IDeviceError(code: -1, subCode: 0, message: "DTX：服务流不可用")
+        }
+        let bytes = frame.wireData()
+        let error = bytes.withUnsafeBytes { raw -> UnsafeMutablePointer<IdeviceFfiErrorC>? in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
+            return send(stream, base, UInt(bytes.count))
+        }
+        if let error {
+            throw IDeviceError(code: -1, subCode: 0,
+                               message: "DTX 写入失败：\(ffi.sharedDescribe(error) ?? "未知")")
+        }
+    }
+
+    private func waitReply(_ expectedId: UInt32) throws -> DTXFrame {
+        for _ in 0..<20 {
+            let incoming = try readFrame()
+            if incoming.identifier == expectedId && incoming.conversationIndex != 0 {
+                return incoming
+            }
+            try ackIfNeeded(incoming)
+        }
+        throw IDeviceError(code: -1, subCode: 0, message: "DTX 没有收到 id=\(expectedId) 的回复")
+    }
+
+    /// 设备主动发来且要求回复时，回一个 OK 帧，避免对端等待
+    private func ackIfNeeded(_ incoming: DTXFrame) throws {
+        guard incoming.conversationIndex == 0 && (incoming.flags & 1) != 0 else { return }
+        let ack = DTXFrame(identifier: incoming.identifier,
+                           conversationIndex: 1,
+                           channelCode: -incoming.channelCode,
+                           flags: 0,
+                           type: .ok,
+                           aux: Data(),
+                           payload: Data())
+        try send(ack)
+    }
+
+    private func recvExact(_ count: Int) throws -> Data {
+        guard let stream, let recv = symbols.adapterRecv else {
+            throw IDeviceError(code: -1, subCode: 0, message: "DTX：adapter_recv 不可用")
+        }
+        var output = Data()
+        output.reserveCapacity(count)
+        let chunkSize = 65536
+        var chunk = [UInt8](repeating: 0, count: chunkSize)
+        while output.count < count {
+            var got: UInt = 0
+            let max = min(chunkSize, count - output.count)
+            let error = chunk.withUnsafeMutableBytes { raw -> UnsafeMutablePointer<IdeviceFfiErrorC>? in
+                guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
+                return recv(stream, base, &got, UInt(max))
+            }
+            if let error {
+                throw IDeviceError(code: -1, subCode: 0,
+                                   message: "DTX 读取失败：\(ffi.sharedDescribe(error) ?? "未知")")
+            }
+            if got == 0 {
+                throw IDeviceError(code: -1, subCode: 0, message: "DTX：对端关闭了服务流")
+            }
+            chunk.withUnsafeBytes { raw in
+                if let base = raw.bindMemory(to: UInt8.self).baseAddress {
+                    output.append(base, count: Int(got))
+                }
+            }
+        }
+        return output
+    }
+
+    private func readFrame() throws -> DTXFrame {
+        var header = try recvExact(Int(DTXFrame.headerSize))
+        guard dtxReadU32(header, 0) == DTXFrame.magic else {
+            let got = dtxReadU32(header, 0)
+            throw IDeviceError(code: -1, subCode: 0,
+                               message: String(format: "DTX：收到非法帧头 magic=0x%08x", got))
+        }
+        let headerSize = Int(dtxReadU32(header, 4))
+        if headerSize > Int(DTXFrame.headerSize) {
+            _ = try recvExact(headerSize - Int(DTXFrame.headerSize))
+        }
+        let count = Int(dtxReadU16(header, 10))
+        let dataSize = Int(dtxReadU32(header, 12))
+        let identifier = dtxReadU32(header, 16)
+        let conversation = dtxReadU32(header, 20)
+        let channel = Int32(bitPattern: dtxReadU32(header, 24))
+        let flags = dtxReadU32(header, 28)
+
+        guard count >= 1, count <= 64, dataSize >= 16, dataSize <= 128 * 1024 * 1024 else {
+            throw IDeviceError(code: -1, subCode: 0,
+                               message: "DTX：异常分片信息 count=\(count) dataSize=\(dataSize)")
+        }
+        var body = try recvExact(dataSize)
+        // 多分片时后续分片直接拼在 body 之后
+        if count > 1 {
+            for _ in 1..<count {
+                let nextHeader = try recvExact(Int(DTXFrame.headerSize))
+                guard dtxReadU32(nextHeader, 0) == DTXFrame.magic else {
+                    throw IDeviceError(code: -1, subCode: 0, message: "DTX：后续分片 magic 错误")
+                }
+                let partSize = Int(dtxReadU32(nextHeader, 12))
+                body.append(try recvExact(partSize))
+            }
+        }
+
+        guard let type = DTXFrame.MessageType(rawValue: body[0]) else {
+            throw IDeviceError(code: -1, subCode: 0,
+                               message: String(format: "DTX：未知消息类型 0x%02x", body[0]))
+        }
+        let auxSize = Int(dtxReadU32(body, 8))
+        let totalSize = Int(dtxReadU32(body, 12))
+        guard totalSize <= body.count - 16, auxSize <= totalSize else {
+            throw IDeviceError(code: -1, subCode: 0,
+                               message: "DTX：载荷长度不一致 aux=\(auxSize) total=\(totalSize) body=\(body.count)")
+        }
+        let aux = body.subdata(in: 16..<(16 + auxSize))
+        let payload = body.subdata(in: (16 + auxSize)..<(16 + totalSize))
+        return DTXFrame(identifier: identifier,
+                        conversationIndex: conversation,
+                        channelCode: channel,
+                        flags: flags,
+                        type: type,
+                        aux: aux,
+                        payload: payload)
+    }
+
+    /// 从 NSKeyedArchiver 归档里取出 selector 字符串（$objects 数组里的 NSString）
+    private static func archivedSelector(_ payload: Data) -> String? {
+        guard let plist = (try? PropertyListSerialization.propertyList(
+            from: payload, options: [], format: nil)) as? [String: Any],
+              let objects = plist["$objects"] as? [Any] else { return nil }
+        for item in objects {
+            if let text = item as? String, text.hasPrefix("_") { return text }
+        }
+        return nil
+    }
+
+    private func describeErrorPayload(_ payload: Data) -> String {
+        guard let object = (try? PropertyListSerialization.propertyList(
+            from: payload, options: [], format: nil)) as? [String: Any] else {
+            return "未知错误（\(payload.count) 字节）"
+        }
+        if let info = object["NS.userInfo"] as? [String: Any],
+           let desc = info["NSLocalizedDescription"] as? String {
+            return desc
+        }
+        return "\(object)"
+    }
+}

@@ -16,17 +16,18 @@
 //
 //   共用后半段：
 //      rsd_get_services(handshake)          → 服务清单（含端口）
-//      找到 com.apple.dt.simulatelocation   → adapter_connect(adapter, port)
-//      adapter_send 写命令帧                → 设备位置被改
+//      ① com.apple.dt.simulatelocation      → adapter_connect + 裸命令帧
+//      ② com.apple.instruments.dtservicehub → adapter_connect + DTX（v1.0.16）
+//         → com.apple.instruments.server.services.LocationSimulation
+//         → simulateLocationWithLatitude:longitude: / stopLocationSimulation
 //
-//  命令帧格式（与 go-ios / libimobiledevice 的 location simulation 一致）：
+//  裸命令帧格式（老路径，与 go-ios / libimobiledevice 一致）：
 //      [uint32 BE 命令] [uint32 BE 长度] [utf8 载荷]
 //      命令 0 = 设置位置，载荷 "纬度,经度"
 //      命令 1 = 清除模拟，载荷为空
 //
-//  注意：服务名在不同系统版本上可能只以 com.apple.instruments.dtservicehub
-//  的形式暴露（那条路需要手搓 DTX，本文件不碰）。这里找不到直连服务时会把
-//  完整清单塞进错误文案，方便下一步判断。
+//  真机 v1.0.15 的 85 个服务清单证明 iOS 17 上只有 ②（且不带 [remoteXPC]），
+//  所以 DTX 现在是主路径；① 仅作旧系统兼容。详见 DTXSession.swift。
 //
 
 import Foundation
@@ -367,10 +368,12 @@ public final class RSDLocationLink: DeviceLink {
     private let queue = DispatchQueue(label: "wrappin.rsd.link")
     private var tunnel: RSDTunnel?
     private var stream: UnsafeMutableRawPointer?
+    /// v1.0.16：`com.apple.instruments.dtservicehub` 上的 DTX 会话（无直连定位服务时使用）
+    private var dtx: DTXSession?
 
     public init() {}
 
-    public var isConnected: Bool { stream != nil }
+    public var isConnected: Bool { stream != nil || dtx?.isReady == true }
 
     // MARK: 串行化
 
@@ -401,25 +404,37 @@ public final class RSDLocationLink: DeviceLink {
         }
         self.tunnel = tunnel
 
-        var target = tunnel.port(of: "com.apple.dt.simulatelocation")
-        if target == nil {
-            // 清单里没有就直接问 lockdownd 要一次
-            let attempt = tunnel.startServiceViaLockdown("com.apple.dt.simulatelocation")
-            TraceLog.step("RSD：\(attempt.note)")
-            if attempt.port != 0 { target = attempt.port }
+        // 路线 1：老设备 / 部分系统直接暴露 com.apple.dt.simulatelocation
+        if let directPort = tunnel.port(of: "com.apple.dt.simulatelocation") {
+            TraceLog.step("RSD：定位服务端口 \(directPort)（直连）")
+            stream = try tunnel.openStream(port: directPort)
+            TraceLog.step("RSD：连接完成")
+            return
         }
 
-        guard let svcPort = target else {
-            // 只剩 dtservicehub 时说明要走 DTX，把清单原样抛出来
-            var message = "设备没有可直连的 com.apple.dt.simulatelocation 服务"
-            message += "\n隧道：\(tunnel.endpointText)"
-            message += "\n" + tunnel.locationServiceLines().joined(separator: "\n")
-            message += "\n完整服务清单见「连接状态」→ 诊断日志（可点复制）"
-            throw IDeviceError(code: -1, subCode: 0, message: message)
+        // 路线 2（v1.0.16）：真机 85 个服务里没有 com.apple.dt.simulatelocation，
+        // 但有 com.apple.instruments.dtservicehub（不带 [remoteXPC]）→ 直连 TCP 跑 DTX，
+        // 打开 com.apple.instruments.server.services.LocationSimulation 通道。
+        // 不再走 startServiceViaLockdown：RPPairing 文件在经典 lockdownd 上必报 BrokenPipe。
+        if let hubPort = tunnel.port(of: "com.apple.instruments.dtservicehub") {
+            TraceLog.step("RSD：dtservicehub 端口 \(hubPort)（DTX）")
+            let session = DTXSession(tunnel: tunnel, symbols: tunnel.symbols)
+            do {
+                try session.open(port: hubPort)
+            } catch {
+                session.close()
+                throw error
+            }
+            dtx = session
+            TraceLog.step("RSD：连接完成（DTX）")
+            return
         }
-        TraceLog.step("RSD：定位服务端口 \(svcPort)")
-        stream = try tunnel.openStream(port: svcPort)
-        TraceLog.step("RSD：连接完成")
+
+        var message = "设备既没有 com.apple.dt.simulatelocation，也没有 com.apple.instruments.dtservicehub"
+        message += "\n隧道：\(tunnel.endpointText)"
+        message += "\n" + tunnel.locationServiceLines().joined(separator: "\n")
+        message += "\n完整服务清单见「连接状态」→ 诊断日志（可点复制）"
+        throw IDeviceError(code: -1, subCode: 0, message: message)
     }
 
     // MARK: 下发
@@ -430,14 +445,26 @@ public final class RSDLocationLink: DeviceLink {
     }
 
     public func setLocation(latitude: Double, longitude: Double) throws {
-        let payload = String(format: "%.6f,%.6f", latitude, longitude)
-        try perform { try self.sendOnQueue(Self.frame(command: 0, payload: payload)) }.get()
+        try perform {
+            if let dtx {
+                try dtx.setLocation(latitude: latitude, longitude: longitude)
+            } else {
+                let payload = String(format: "%.6f,%.6f", latitude, longitude)
+                try self.sendOnQueue(Self.frame(command: 0, payload: payload))
+            }
+        }.get()
     }
 
     public func clearLocation() throws {
         // 没连上时静默返回：用户只是想恢复真实位置，不该报错
         guard isConnected else { return }
-        try perform { try self.sendOnQueue(Self.frame(command: 1, payload: "")) }.get()
+        try perform {
+            if let dtx {
+                try dtx.stop()
+            } else {
+                try self.sendOnQueue(Self.frame(command: 1, payload: ""))
+            }
+        }.get()
     }
 
     private func sendOnQueue(_ data: Data) throws {
@@ -454,6 +481,8 @@ public final class RSDLocationLink: DeviceLink {
     }
 
     private func disconnectOnQueue() {
+        dtx?.close()
+        dtx = nil
         tunnel?.closeStream(stream)
         stream = nil
         tunnel = nil
@@ -461,6 +490,7 @@ public final class RSDLocationLink: DeviceLink {
 
     deinit {
         // deinit 里不能再往队列丢任务（会把 self 又留住），直接关流
+        dtx?.close()
         tunnel?.closeStream(stream)
     }
 
