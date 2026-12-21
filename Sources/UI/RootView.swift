@@ -575,13 +575,19 @@ public struct RootView: View {
                         Text("连接步骤轨迹")
                         Spacer(minLength: 0)
                         Button {
-                            ReportExporter.share(Self.diagnosticReport(vm: vm))
+                            Task {
+                                _ = await vm.userLocation.refreshOnce()
+                                ReportExporter.share(Self.diagnosticReport(vm: vm))
+                            }
                         } label: {
                             Label("导出 TXT", systemImage: "square.and.arrow.up")
                         }
                         .font(.system(size: 12))
                         Button("复制") {
-                            UIPasteboard.general.string = Self.diagnosticReport(vm: vm)
+                            Task {
+                                _ = await vm.userLocation.refreshOnce()
+                                UIPasteboard.general.string = Self.diagnosticReport(vm: vm)
+                            }
                         }
                         .font(.system(size: 12))
                         Button("清空") {

@@ -79,9 +79,85 @@ private func dtxReadU32(_ data: Data, _ offset: Int) -> UInt32 {
 // MARK: - NSKeyedArchiver
 
 private enum DTXArchive {
-    /// 生成与 NSKeyedUnarchiver / bpylist2 兼容的归档字节
+    /// 生成与 NSKeyedUnarchiver / bpylist2 兼容的归档字节（字符串 / 字典）
     static func encode(_ value: Any) throws -> Data {
         try NSKeyedArchiver.archivedData(withRootObject: value, requiringSecureCoding: false)
+    }
+
+    /// bpylist2 兼容的 **内联 Double** NSKeyedArchive：
+    /// `{"$archiver":"NSKeyedArchiver","$top":UID(1),"$objects":["$null", <real 8B>],"$version":10000}`
+    ///
+    /// v1.0.20 关键修复：pymobiledevice3 (`bpylist2.archiver.archive(float)`) 与 WrapPin 原版
+    /// 对 `simulateLocationWithLatitude:longitude:` 的两个 double 参数都采用内联 real，
+    /// 而不是 `NSKeyedArchiver(NSNumber)` 的 `{"NS.dbl":..., "$class":NSNumber}` 对象字典。
+    /// v1.0.19 设备虽回 OK（type=0），但参数被 DTX 层当作字典/NSCoding 对象而非数值，
+    /// 导致系统定位静默不变。这里手写最小 bplist00，与 WrapPin 字节级对齐。
+    static func inlineDouble(_ value: Double) -> Data {
+        var objects: [Data] = []
+        func add(_ bytes: Data) -> UInt8 {
+            objects.append(bytes)
+            return UInt8(objects.count - 1)
+        }
+        func ascii(_ text: String) -> UInt8 {
+            let raw = Array(text.utf8)
+            var out = Data()
+            if raw.count < 15 {
+                out.append(0x50 | UInt8(raw.count))
+            } else {
+                out.append(0x5F)
+                out.append(0x10)
+                out.append(UInt8(raw.count))
+            }
+            out.append(contentsOf: raw)
+            return add(out)
+        }
+        func uidObject(_ index: UInt8) -> UInt8 {
+            add(Data([0x80, index]))
+        }
+
+        let iNull = ascii("$null")                          // 0
+        var real = Data([0x23])                             // bplist real (8 B, big-endian IEEE754)
+        var bits = value.bitPattern.bigEndian
+        withUnsafeBytes(of: &bits) { real.append(contentsOf: $0) }
+        let iReal = add(real)                               // 1
+        let iArchiver = ascii("$archiver")                  // 2
+        let iArchiverName = ascii("NSKeyedArchiver")        // 3
+        let iTop = ascii("$top")                            // 4
+        let iObjects = ascii("$objects")                    // 5
+        let iVersion = ascii("$version")                    // 6
+        let iVersion10000 = add(Data([0x11, 0x27, 0x10]))   // 7
+        let iObjectsArray = add(Data([0xA2, iNull, iReal])) // 8
+        let iTopUid = uidObject(iReal)                      // 9 -> UID(1)
+
+        let entries = [
+            (iTop, iTopUid),
+            (iArchiver, iArchiverName),
+            (iObjects, iObjectsArray),
+            (iVersion, iVersion10000)
+        ].sorted { $0.0 < $1.0 }
+        var root = Data([0xD0 | UInt8(entries.count)])
+        root.append(contentsOf: entries.map { $0.0 })
+        root.append(contentsOf: entries.map { $1 })
+        let iRoot = add(root)                               // 10
+
+        var out = Data("bplist00".utf8)
+        var offsets: [Int] = []
+        for object in objects {
+            offsets.append(out.count)
+            out.append(object)
+        }
+        let tableOffset = out.count
+        for offset in offsets {
+            var be = UInt64(offset).bigEndian
+            withUnsafeBytes(of: &be) { out.append(contentsOf: $0) }
+        }
+        // trailer：6 B 保留 + offsetIntSize(8) + objectRefSize(1) + numObjects + topObject + offsetTableOffset
+        out.append(contentsOf: [0, 0, 0, 0, 0, 0, 8, 1])
+        for number in [UInt64(objects.count), UInt64(iRoot), UInt64(tableOffset)] {
+            var be = number.bigEndian
+            withUnsafeBytes(of: &be) { out.append(contentsOf: $0) }
+        }
+        return out
     }
 }
 
@@ -296,8 +372,9 @@ public final class DTXSession {
         guard isReady, stream != nil else {
             throw IDeviceError(code: -1, subCode: 0, message: "DTX 会话未就绪")
         }
-        let lat = try DTXArchive.encode(NSNumber(value: latitude))
-        let lon = try DTXArchive.encode(NSNumber(value: longitude))
+        let lat = DTXArchive.inlineDouble(latitude)
+        let lon = DTXArchive.inlineDouble(longitude)
+        TraceLog.step("DTX：设置位置参数归档 \(lat.count)B / \(lon.count)B（内联 double）")
         let id = nextId()
         let frame = DTXFrame(identifier: id,
                              conversationIndex: 0,

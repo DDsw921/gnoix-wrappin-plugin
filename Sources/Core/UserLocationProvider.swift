@@ -23,6 +23,7 @@ public final class UserLocationProvider: NSObject, ObservableObject {
 
     private let manager = CLLocationManager()
     private var pending: ((CLLocationCoordinate2D) -> Void)?
+    private var refreshContinuation: CheckedContinuation<CLLocationCoordinate2D?, Never>?
 
     public override init() {
         super.init()
@@ -52,6 +53,21 @@ public final class UserLocationProvider: NSObject, ObservableObject {
             pending = nil
         @unknown default:
             pending = nil
+        }
+    }
+
+    /// 导出诊断时主动刷新一次系统定位；若模拟已生效，这里会拿到模拟坐标。
+    /// 最多等 2.5 秒，超时返回上次缓存值，不阻塞导出。
+    public func refreshOnce() async -> CLLocationCoordinate2D? {
+        guard isAuthorized else { return coordinate }
+        return await withCheckedContinuation { continuation in
+            refreshContinuation = continuation
+            manager.requestLocation()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                guard let self, let pending = self.refreshContinuation else { return }
+                self.refreshContinuation = nil
+                pending.resume(returning: self.coordinate)
+            }
         }
     }
 
@@ -86,9 +102,17 @@ extension UserLocationProvider: CLLocationManagerDelegate {
     public func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let location = locations.last else { return }
         finish(with: location.coordinate)
+        if let continuation = refreshContinuation {
+            refreshContinuation = nil
+            continuation.resume(returning: location.coordinate)
+        }
     }
 
     public func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         fail("取当前位置失败：\(error.localizedDescription)")
+        if let continuation = refreshContinuation {
+            refreshContinuation = nil
+            continuation.resume(returning: nil)
+        }
     }
 }

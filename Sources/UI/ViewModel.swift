@@ -384,7 +384,7 @@ public final class WrapPinViewModel: ObservableObject {
         lines.append("配对记录：\(pairingRecord?.summary ?? "未导入")")
 
         if let here = userLocation.coordinate {
-            lines.append("当前位置：\(String(format: "%.5f, %.5f", here.latitude, here.longitude))")
+            lines.append("当前位置（实时）：\(String(format: "%.5f, %.5f", here.latitude, here.longitude))")
         } else if let error = userLocation.errorText {
             lines.append("当前位置：\(error)")
         } else {
