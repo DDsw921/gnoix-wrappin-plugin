@@ -10,6 +10,7 @@ import Foundation
 import SwiftUI
 import MapKit
 import Combine
+import Network
 import GnoixPluginKit
 
 @MainActor
@@ -67,6 +68,10 @@ public final class WrapPinViewModel: ObservableObject {
     /// 上一次运行是否死在连接过程中（崩溃后重开 App 时能提示死在哪一步）。
     @Published public var previousCrash: String? = TraceLog.crashedMidway
     @Published public var keepAliveEnabled: Bool
+    /// 宿主当前是否在蜂窝网络：回环通道（10.7.0.1）在蜂窝下常连不上，提示文案要跟着换
+    @Published public private(set) var isOnCellular = false
+
+    private let pathMonitor = NWPathMonitor()
 
     private var cancellables: Set<AnyCancellable> = []
     /// 进页面只自动定位一次，之后交给用户手动点「回到当前位置」
@@ -105,6 +110,16 @@ public final class WrapPinViewModel: ObservableObject {
                 }
             }
             .store(in: &cancellables)
+
+        // 只在状态真的变化时才改 @Published，避免拖动地图时被网络回调打断
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let cellular = path.status == .satisfied && path.usesInterfaceType(.cellular)
+            Task { @MainActor in
+                guard let self, self.isOnCellular != cellular else { return }
+                self.isOnCellular = cellular
+            }
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "wrappin.network.path"))
     }
 
     // MARK: 生命周期
@@ -287,6 +302,7 @@ public final class WrapPinViewModel: ObservableObject {
         if session.state.isActive {
             activePlaceName = place.displayTitle
             favourites.recordHistory(name: place.displayTitle, coordinate: place.coordinate)
+            rememberLastTarget(place)
         } else {
             showLoopbackIfNeeded()
         }
@@ -295,7 +311,63 @@ public final class WrapPinViewModel: ObservableObject {
     public func moveActiveSessionToSelection() {
         guard let place = selectedPlace else { return }
         session.moveTo(place)
-        if session.state.isActive { activePlaceName = place.displayTitle }
+        if session.state.isActive {
+            activePlaceName = place.displayTitle
+            rememberLastTarget(place)
+        }
+    }
+
+    // MARK: 上次模拟目标（崩溃后重开 App 的恢复入口）
+
+    private static let lastTargetKey = "wrappin.lastTarget"
+
+    /// 记下当前正在模拟的点：App 被杀掉时，重开可以问「要不要接着模拟这里」。
+    public func rememberLastTarget(_ place: Place) {
+        let raw = String(
+            format: "%.7f,%.7f,%@",
+            locale: Locale(identifier: "en_US_POSIX"),
+            place.coordinate.latitude,
+            place.coordinate.longitude,
+            place.coordinate.mode.rawValue
+        )
+        preferences.set(raw, forKey: Self.lastTargetKey)
+        preferences.set(place.displayTitle, forKey: Self.lastTargetKey + ".name")
+    }
+
+    public func clearLastTarget() {
+        preferences.removeObject(forKey: Self.lastTargetKey)
+        preferences.removeObject(forKey: Self.lastTargetKey + ".name")
+    }
+
+    public var lastTarget: Place? {
+        guard let raw = preferences.string(forKey: Self.lastTargetKey) else { return nil }
+        let parts = raw.split(separator: ",")
+        guard parts.count == 3,
+              let latitude = Double(parts[0]),
+              let longitude = Double(parts[1]),
+              let mode = CoordinateMode(rawValue: String(parts[2]))
+        else { return nil }
+        let name = preferences.string(forKey: Self.lastTargetKey + ".name") ?? "上次位置"
+        return Place(name: name,
+                     coordinate: SimCoordinate(latitude: latitude, longitude: longitude, mode: mode))
+    }
+
+    /// 崩溃恢复卡上的「继续上次位置」：重新把那个坐标推给设备。
+    public func resumeLastTarget() async {
+        guard let place = lastTarget else { return }
+        selectedPlace = place
+        await session.startFixed(place)
+        if session.state.isActive {
+            activePlaceName = place.displayTitle
+        } else {
+            showLoopbackIfNeeded()
+        }
+    }
+
+    /// 崩溃恢复卡上的「已经恢复了」：只把提示清掉，不动设备。
+    public func dismissCrashRecovery() {
+        previousCrash = nil
+        clearLastTarget()
     }
 
     /// 已模拟中、且选中点与当前模拟点不是同一个位置 → 主按钮显示「更换模拟位置」。
@@ -426,6 +498,7 @@ public final class WrapPinViewModel: ObservableObject {
     public func stopAndRestore() async {
         await session.stopAndRestore()
         activePlaceName = nil
+        clearLastTarget()
     }
 
     public func togglePause() {

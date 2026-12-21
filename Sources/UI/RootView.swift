@@ -68,6 +68,7 @@ public struct RootView: View {
                 precisionOverlay
                 mapControls
                 bottomDock(availableHeight: geometry.size.height)
+                crashRecoveryOverlay
             }
         }
         .sheet(isPresented: $vm.showPairingSheet) { PairingSheet(vm: vm) }
@@ -201,8 +202,51 @@ public struct RootView: View {
                     .padding(.top, 8)
             }
 
+            // 对齐 WrapPin 的 backgroundWarning：模拟中但后台续跑没准备好时提醒一次
+            if showsBackgroundWarning {
+                backgroundWarningCard
+                    .padding(.top, 8)
+            }
+
             Spacer(minLength: 0)
         }
+    }
+
+    private var showsBackgroundWarning: Bool {
+        guard vm.session.state.isActive else { return false }
+        return !vm.keepAliveEnabled || !vm.session.canKeepAliveInBackground
+    }
+
+    private var backgroundWarningCard: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 14))
+                .foregroundStyle(.orange)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("退到后台后模拟可能中断")
+                    .font(.footnote.weight(.semibold))
+                Text("前台仍会继续模拟。想锁屏后继续跑，请在设置里打开「后台保持」，并允许定位权限。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button("去设置") { vm.showSettings = true }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.blue)
+                .frame(minHeight: 28)
+        }
+        .padding(14)
+        .liquidGlassSurface(
+            in: RoundedRectangle(cornerRadius: 18, style: .continuous),
+            tint: .orange
+        )
+        .frame(maxWidth: 592)
+        .padding(.horizontal, 16)
+        .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+        .accessibilityElement(children: .combine)
     }
 
     private var errorBannerMessage: String? {
@@ -761,6 +805,93 @@ public struct RootView: View {
         .padding(.bottom, 8)
     }
 
+    // MARK: 上次模拟没正常结束（崩溃恢复）
+
+    /// 对齐 WrapPin 的 SessionRecoveryView：上次死在会话里时，底部弹卡问「恢复真实位置 / 继续」。
+    @ViewBuilder
+    private var crashRecoveryOverlay: some View {
+        if let crash = vm.previousCrash {
+            ZStack {
+                Color.black.opacity(0.34)
+                    .ignoresSafeArea()
+                    .onTapGesture { vm.dismissCrashRecovery() }
+
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    crashRecoveryCard(crash: crash)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 8)
+                }
+            }
+            .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
+        }
+    }
+
+    private func crashRecoveryCard(crash: String) -> some View {
+        VStack(spacing: 16) {
+            Capsule()
+                .fill(.secondary.opacity(0.45))
+                .frame(width: 38, height: 5)
+
+            VStack(spacing: 8) {
+                Text("上次模拟没有正常结束")
+                    .font(.headline)
+
+                Text(crash)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let target = vm.lastTarget {
+                    Label("上次位置：\(target.displayTitle)", systemImage: "mappin.and.ellipse")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.blue)
+                        .lineLimit(1)
+                }
+            }
+
+            VStack(spacing: 10) {
+                Button {
+                    Task {
+                        await vm.stopAndRestore()
+                        vm.previousCrash = nil
+                    }
+                } label: {
+                    Label("恢复真实位置", systemImage: "location.slash.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .wrapPinPrimaryButton(tint: .red)
+
+                if vm.lastTarget != nil {
+                    Button {
+                        Task {
+                            await vm.resumeLastTarget()
+                            vm.previousCrash = nil
+                        }
+                    } label: {
+                        Label("继续上次位置", systemImage: "play.circle.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .wrapPinSecondaryButton(tint: .blue)
+                }
+
+                Button("已经恢复了") { vm.dismissCrashRecovery() }
+                    .buttonStyle(.plain)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(minHeight: 32)
+            }
+        }
+        .padding(20)
+        .liquidGlassSurface(
+            in: RoundedRectangle(cornerRadius: 34, style: .continuous),
+            prominentShadow: true
+        )
+        .frame(maxWidth: 520)
+    }
+
     // MARK: 本地回环通道提示
 
     private var loopbackSheet: some View {
@@ -780,16 +911,20 @@ public struct RootView: View {
                                        startPoint: .topLeading, endPoint: .bottomTrailing)
                     )
                     .frame(width: 76, height: 76)
-                Image(systemName: "wifi")
+                Image(systemName: vm.isOnCellular ? "antenna.radiowaves.left.and.right" : "wifi")
                     .font(.system(size: 30, weight: .semibold))
                     .foregroundStyle(.white)
             }
 
-            Text("需要本地回环通道")
+            Text(vm.isOnCellular ? "当前在蜂窝网络" : "需要本地回环通道")
                 .font(.system(size: 22, weight: .semibold))
                 .padding(.top, 18)
 
-            Text("插件通过 10.7.0.1 访问本机 iPhone 的 62078 / 49152 端口。\n请打开 LocalDevVPN（或宿主内置回环扩展）并连接，\n然后返回重试。")
+            Text(
+                vm.isOnCellular
+                    ? "回环通道走本机网络接口（10.7.0.1），蜂窝下通常连不上。\n请先连上 Wi-Fi，或打开 LocalDevVPN 后再重试。"
+                    : "插件通过 10.7.0.1 访问本机 iPhone 的 62078 / 49152 端口。\n请打开 LocalDevVPN（或宿主内置回环扩展）并连接，\n然后返回重试。"
+            )
                 .font(.system(size: 13.5))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
