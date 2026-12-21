@@ -99,9 +99,15 @@ public struct RootView: View {
             Map(position: $vm.camera) {
                 UserAnnotation()
 
-                if let path = vm.previewPath {
+                // 多条候选路线同时画出来，选中的那条加粗高亮（对齐 WrapPin 的路线预览）
+                ForEach(Array(vm.previewPaths.enumerated()), id: \.offset) { index, path in
                     MapPolyline(coordinates: path.simplified().map { $0.clCoordinate })
-                        .stroke(Color.accentColor.opacity(0.85), lineWidth: 5)
+                        .stroke(
+                            Color.accentColor.opacity(index == vm.selectedRouteIndex ? 0.9 : 0.35),
+                            style: StrokeStyle(lineWidth: index == vm.selectedRouteIndex ? 5 : 3.5,
+                                               lineCap: .round,
+                                               lineJoin: .round)
+                        )
                 }
 
                 ForEach(Array(vm.routePoints.enumerated()), id: \.element.id) { index, point in
@@ -138,6 +144,15 @@ public struct RootView: View {
                     return
                 }
                 guard let coordinate = proxy.convert(location, from: .local) else { return }
+                // 同时预览了多条候选时，点地图优先「换路线」，而不是又加一个点
+                if vm.showRoutePanel,
+                   vm.previewPaths.count > 1,
+                   let index = nearestPreviewRoute(to: coordinate) {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.9)) {
+                        vm.selectRoute(at: index)
+                    }
+                    return
+                }
                 // 路线模式下点地图 = 追加一个路线点（起点 / 途经 / 终点）
                 if vm.showRoutePanel {
                     routePicking = false
@@ -512,6 +527,26 @@ public struct RootView: View {
                                    longitudinalMeters: meters)
             )
         }
+    }
+
+    // MARK: 候选路线
+
+    /// 把点击位置换算成「大约一个手指宽度」的容差，找出离点击最近的那条候选路线。
+    /// 容差跟当前缩放联动：地图拉远时同样的屏幕距离对应更大的米数。
+    private func nearestPreviewRoute(to coordinate: CLLocationCoordinate2D) -> Int? {
+        let tap = SimCoordinate(latitude: coordinate.latitude, longitude: coordinate.longitude, mode: .wgs84)
+        let tolerance = max(60, mapDistance / 380 * 26)
+        var best: (index: Int, distance: Double)?
+        for (index, path) in vm.previewPaths.enumerated() where index != vm.selectedRouteIndex {
+            for vertex in path.simplified(limit: 240) {
+                let distance = GeoMath.distance(from: tap, to: vertex)
+                if distance < (best?.distance ?? .greatestFiniteMagnitude) {
+                    best = (index, distance)
+                }
+            }
+        }
+        guard let best, best.distance <= tolerance else { return nil }
+        return best.index
     }
 
     // MARK: 精确选点

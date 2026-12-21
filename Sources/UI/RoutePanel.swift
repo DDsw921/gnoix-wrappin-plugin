@@ -104,7 +104,7 @@ public struct RoutePanel: View {
         .pickerStyle(.segmented)
         .labelsHidden()
         .onChange(of: vm.routeKind) { _, _ in
-            vm.previewPath = nil
+            vm.clearRoutePreview()
         }
     }
 
@@ -156,7 +156,7 @@ public struct RoutePanel: View {
                 ForEach(vm.results) { place in
                     Button {
                         vm.routePoints.append(RoutePoint(place: place))
-                        vm.previewPath = nil
+                        vm.clearRoutePreview()
                         query = ""
                         vm.results = []
                         showResults = false
@@ -248,7 +248,7 @@ public struct RoutePanel: View {
                 if let place = vm.selectedPlace {
                     withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
                         vm.routePoints.append(RoutePoint(place: place))
-                        vm.previewPath = nil
+                        vm.clearRoutePreview()
                     }
                 } else {
                     showResults = false
@@ -351,10 +351,48 @@ public struct RoutePanel: View {
             }
 
             if let path = vm.previewPath {
+                if vm.previewPaths.count > 1 {
+                    routeCandidates
+                }
                 previewMetrics(path)
                 startButtons
             } else {
                 previewButton
+            }
+        }
+    }
+
+    /// 多条候选路线（对齐 WrapPin：地图上同时画几条，点一条就选中它）。
+    private var routeCandidates: some View {
+        VStack(spacing: 6) {
+            ForEach(Array(vm.previewPaths.enumerated()), id: \.offset) { index, path in
+                let selected = index == vm.selectedRouteIndex
+                Button {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.9)) {
+                        vm.selectRoute(at: index)
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                            .font(.system(size: 14))
+                            .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                        Text("路线 \(index + 1)")
+                            .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                        Spacer(minLength: 0)
+                        Text(String(format: "%.2f km", path.totalDistance / 1000))
+                        Text("·")
+                        Text(estimatedTime(path))
+                    }
+                    .font(.system(size: 12.5).monospacedDigit())
+                    .foregroundStyle(selected ? Color.primary : Color.secondary)
+                    .padding(.horizontal, 12)
+                    .frame(height: 36)
+                    .background(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(selected ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.05))
+                    )
+                }
+                .buttonStyle(PressableButtonStyle(scale: 0.98, haptic: .light))
             }
         }
     }

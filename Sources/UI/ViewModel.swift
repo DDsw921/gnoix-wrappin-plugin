@@ -47,7 +47,12 @@ public final class WrapPinViewModel: ObservableObject {
     @Published public var routeKind: RouteKind = .straightLine
     @Published public var speedPreset: SpeedSetting.Preset = .normal
     @Published public var customSpeed: Double = 20
-    @Published public var previewPath: RoutePath?
+    @Published public var previewPaths: [RoutePath] = []
+    @Published public var selectedRouteIndex = 0
+    /// 当前选中的候选路线：地图高亮、面板指标、「开始模拟」都用它。
+    public var previewPath: RoutePath? {
+        previewPaths.indices.contains(selectedRouteIndex) ? previewPaths[selectedRouteIndex] : nil
+    }
     @Published public var isBuildingRoute = false
     @Published public var routeError: String?
 
@@ -263,7 +268,7 @@ public final class WrapPinViewModel: ObservableObject {
         }
         points.append(RoutePoint(place: place))
         routePoints = points
-        previewPath = nil
+        clearRoutePreview()
         showRoutePanel = true
     }
 
@@ -405,7 +410,7 @@ public final class WrapPinViewModel: ObservableObject {
     public func addSelectionToRoute() {
         guard let place = selectedPlace else { return }
         routePoints.append(RoutePoint(place: place))
-        previewPath = nil
+        clearRoutePreview()
     }
 
     /// 路线模式下直接在地图上取点：先按坐标占位，再异步反查地名替换掉。
@@ -415,7 +420,7 @@ public final class WrapPinViewModel: ObservableObject {
                                            detail: sim.formatted(5),
                                            coordinate: sim))
         routePoints.append(point)
-        previewPath = nil
+        clearRoutePreview()
         routeError = nil
 
         Task { [weak self] in
@@ -434,17 +439,17 @@ public final class WrapPinViewModel: ObservableObject {
 
     public func removeRoutePoint(_ id: UUID) {
         routePoints.removeAll { $0.id == id }
-        previewPath = nil
+        clearRoutePreview()
     }
 
     public func moveRoutePoint(from source: IndexSet, to destination: Int) {
         routePoints.move(fromOffsets: source, toOffset: destination)
-        previewPath = nil
+        clearRoutePreview()
     }
 
     public func clearRoute() {
         routePoints = []
-        previewPath = nil
+        clearRoutePreview()
     }
 
     public func buildRoutePreview() async {
@@ -460,16 +465,33 @@ public final class WrapPinViewModel: ObservableObject {
         do {
             switch routeKind {
             case .straightLine:
-                previewPath = try RouteBuilder.straightLine(points: coordinates)
+                previewPaths = [try RouteBuilder.straightLine(points: coordinates)]
             case .walking:
-                previewPath = try await RouteBuilder.roadRoute(points: coordinates, kind: .walking, transportType: .walking)
+                previewPaths = try await RouteBuilder.roadRoutes(points: coordinates,
+                                                                kind: .walking,
+                                                                transportType: .walking)
             case .driving:
-                previewPath = try await RouteBuilder.roadRoute(points: coordinates, kind: .driving, transportType: .automobile)
+                previewPaths = try await RouteBuilder.roadRoutes(points: coordinates,
+                                                                kind: .driving,
+                                                                transportType: .automobile)
             }
+            selectedRouteIndex = 0
         } catch {
             routeError = error.localizedDescription
-            previewPath = nil
+            clearRoutePreview()
         }
+    }
+
+    /// 清空候选路线（改动路线点、切规划方式时都会把旧预览作废）。
+    public func clearRoutePreview() {
+        previewPaths = []
+        selectedRouteIndex = 0
+    }
+
+    /// 切换到第 index 条候选路线：地图高亮、指标、「开始模拟」跟着换。
+    public func selectRoute(at index: Int) {
+        guard previewPaths.indices.contains(index), index != selectedRouteIndex else { return }
+        selectedRouteIndex = index
     }
 
     public func startRoute() async {
@@ -489,7 +511,8 @@ public final class WrapPinViewModel: ObservableObject {
         routePoints = route.points.map { coordinate in
             RoutePoint(place: Place(name: coordinate.formatted(4), detail: "", coordinate: coordinate))
         }
-        previewPath = RoutePath(coordinates: route.points)
+        previewPaths = [RoutePath(coordinates: route.points)]
+        selectedRouteIndex = 0
         showRoutePanel = true
     }
 

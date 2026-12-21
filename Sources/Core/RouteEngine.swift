@@ -130,20 +130,62 @@ public enum RouteBuilder {
         return RoutePath(coordinates: merged)
     }
 
+    /// 多候选路线：两点之间同时取若干条备选（对齐 WrapPin 的 `walkingRoutePlanner.routes`）。
+    /// 多途经点按段拼接会指数膨胀，只有「起点→终点」两点时才开备选。
+    public static func roadRoutes(points: [SimCoordinate],
+                                  kind: RouteKind,
+                                  transportType: MKDirectionsTransportType,
+                                  limit: Int = 3) async throws -> [RoutePath] {
+        guard points.count >= 2 else { throw RouteBuildError.notEnoughPoints }
+        guard points.count - 2 <= maxRoadWaypoints else {
+            throw RouteBuildError.waypointLimit(maxRoadWaypoints)
+        }
+        guard points.count == 2 else {
+            return [try await roadRoute(points: points, kind: kind, transportType: transportType)]
+        }
+        let candidates = try await requestLegCandidates(from: points[0],
+                                                        to: points[1],
+                                                        transportType: transportType,
+                                                        limit: limit)
+        let paths = candidates.map { RoutePath(coordinates: $0) }.filter { !$0.isEmpty }
+        guard !paths.isEmpty else { throw RouteBuildError.noRoute(kind: kind) }
+        return paths
+    }
+
     private static func requestLeg(from: SimCoordinate,
                                    to: SimCoordinate,
                                    transportType: MKDirectionsTransportType) async throws -> [SimCoordinate] {
+        let candidates = try await requestLegCandidates(from: from,
+                                                        to: to,
+                                                        transportType: transportType,
+                                                        limit: 1)
+        guard let first = candidates.first else {
+            throw RouteBuildError.noRoute(kind: transportType == .walking ? .walking : .driving)
+        }
+        return first
+    }
+
+    /// 单段规划：`requestsAlternateRoutes` 打开后 MapKit 会多给几条，按耗时从短到长排序。
+    private static func requestLegCandidates(from: SimCoordinate,
+                                             to: SimCoordinate,
+                                             transportType: MKDirectionsTransportType,
+                                             limit: Int) async throws -> [[SimCoordinate]] {
         let request = MKDirections.Request()
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: from.clCoordinate))
         request.destination = MKMapItem(placemark: MKPlacemark(coordinate: to.clCoordinate))
         request.transportType = transportType
-        request.requestsAlternateRoutes = false
+        request.requestsAlternateRoutes = limit > 1
 
         let response = try await MKDirections(request: request).calculate()
-        guard let route = response.routes.min(by: { $0.expectedTravelTime < $1.expectedTravelTime }) else {
+        let picked = response.routes
+            .sorted { $0.expectedTravelTime < $1.expectedTravelTime }
+            .prefix(max(1, limit))
+            .map { polylineCoordinates($0.polyline) }
+            .filter { $0.count >= 2 }
+        guard !picked.isEmpty else {
             throw RouteBuildError.noRoute(kind: transportType == .walking ? .walking : .driving)
         }
-        return polylineCoordinates(route.polyline)
+        return picked
     }
 
     public static func polylineCoordinates(_ polyline: MKPolyline) -> [SimCoordinate] {
