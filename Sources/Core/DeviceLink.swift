@@ -93,6 +93,108 @@ public final class LockdownDeviceLink: DeviceLink {
     deinit { disconnect() }
 }
 
+// MARK: - 自动选择
+
+/// 按可用性自动挑一条能走通的链路。
+///
+/// 背景：宿主的 IDevice.framework 可能没有编译 DVT 的定位模拟封装
+/// （实测 Gnoix 就没有 location_simulation_*），也可能没有 lockdown 封装。
+/// 与其让用户去设置页里猜，不如按「偏好 → 其余」的顺序逐个真连一次，
+/// 第一个连通的就留下，全失败时把每条路径的具体错误一起报出来。
+public final class AutoDeviceLink: DeviceLink {
+
+    /// 与 TunnelController 里保持一致；这里写成常量是因为 connect 跑在后台线程，
+    /// 直接读 @MainActor 类的静态属性会触发并发告警。
+    private static let remotePort: UInt16 = 49_152
+    private static let lockdownPort: UInt16 = 62_078
+
+    private let preferred: DeviceLinkKind
+    private var active: DeviceLink?
+    private var resolved: DeviceLinkKind
+
+    /// 实际选中的链路类型；未连接时等于偏好值。
+    public var resolvedKind: DeviceLinkKind { active?.kind ?? resolved }
+
+    public var kind: DeviceLinkKind { resolvedKind }
+    public var isConnected: Bool { active?.isConnected == true }
+
+    public init(preferring kind: DeviceLinkKind = .lockdownRaw) {
+        self.preferred = kind
+        self.resolved = kind
+    }
+
+    public func connect(pairing: Data, host: String, port: UInt16, hostname: String) throws {
+        disconnect()
+
+        // 先确保符号探测跑过一次，能力快照才有内容
+        _ = IDeviceFFI.shared.prepare()
+        let caps = IDeviceFFI.shared.capabilities
+        let probed = !caps.availableGroups.isEmpty
+
+        var order: [DeviceLinkKind] = [preferred]
+        // 补上其余路径作为兜底
+        for candidate in [DeviceLinkKind.dvt, .lockdownRaw, .lockdown] where !order.contains(candidate) {
+            order.append(candidate)
+        }
+
+        var failures: [String] = []
+        for kind in order {
+            // 已经探测过、且明确知道宿主没导出对应封装时，不必再真连一次
+            if probed && kind == .dvt && !caps.dvtLocationSim {
+                failures.append("DVT：宿主 IDevice.framework 未编译 location_simulation_*")
+                continue
+            }
+            if probed && kind == .lockdown && !caps.lockdownLocationSim {
+                failures.append("Lockdown：宿主 IDevice.framework 未编译 lockdown_location_simulation_*")
+                continue
+            }
+
+            let link = Self.make(kind)
+            // DVT 走 remoted(49152)，另两种走 lockdownd(62078)
+            let targetPort = kind == .dvt ? Self.remotePort : Self.lockdownPort
+            do {
+                try link.connect(pairing: pairing, host: host, port: targetPort, hostname: hostname)
+                active = link
+                resolved = kind
+                return
+            } catch {
+                failures.append("\(kind.title)：\(error.localizedDescription)")
+                link.disconnect()
+            }
+        }
+
+        resolved = preferred
+        throw IDeviceError(code: -1, subCode: 0,
+                           message: "所有链路都连不上\n" + failures.joined(separator: "\n"))
+    }
+
+    private static func make(_ kind: DeviceLinkKind) -> DeviceLink {
+        switch kind {
+        case .dvt: return DVTDiveLink()
+        case .lockdown: return LockdownDeviceLink()
+        case .lockdownRaw: return SelfMadeLocationSimulation()
+        }
+    }
+
+    public func setLocation(_ coordinate: SimCoordinate) throws {
+        guard let active else {
+            throw IDeviceError(code: -1, subCode: 0, message: "设备未连接")
+        }
+        try active.setLocation(coordinate)
+    }
+
+    public func clearLocation() throws {
+        try active?.clearLocation()
+    }
+
+    public func disconnect() {
+        active?.disconnect()
+        active = nil
+    }
+
+    deinit { disconnect() }
+}
+
 // MARK: - 可达性探测
 
 public enum LinkProbe {

@@ -349,8 +349,9 @@ public final class WrapPinViewModel: ObservableObject {
     public func runConnectionCheck() async {
         var lines: [String] = []
         lines.append("IDevice.framework：\(IDeviceFFI.shared.isAvailable ? "已加载" : "不可用")")
-        if let path = IDeviceFFI.shared.loadedPath { lines.append("路径：\(path)") }
-        if !IDeviceFFI.shared.isAvailable, !IDeviceFFI.shared.failureDetail.isEmpty {
+        if IDeviceFFI.shared.isAvailable {
+            lines.append(IDeviceFFI.shared.capabilityReport())
+        } else if !IDeviceFFI.shared.failureDetail.isEmpty {
             lines.append("加载诊断：")
             lines.append(IDeviceFFI.shared.failureDetail)
         }

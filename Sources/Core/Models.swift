@@ -234,6 +234,9 @@ public enum DeviceLinkKind: String, CaseIterable, Identifiable {
     case dvt
     /// iOS 16 及以下：lockdown + com.apple.dt.simulatelocation（需挂载开发者镜像）
     case lockdown
+    /// 自建协议：宿主没编译 location_simulation_* 时，插件自己走
+    /// lockdownd_start_service + 裸 socket + binary plist 实现同一套服务。
+    case lockdownRaw
 
     public var id: String { rawValue }
 
@@ -241,6 +244,7 @@ public enum DeviceLinkKind: String, CaseIterable, Identifiable {
         switch self {
         case .dvt: return "DVT（iOS 17+）"
         case .lockdown: return "Lockdown（iOS 16-）"
+        case .lockdownRaw: return "自建协议（lockdown 服务）"
         }
     }
 }

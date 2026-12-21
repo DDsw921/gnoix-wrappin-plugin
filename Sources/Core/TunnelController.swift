@@ -65,20 +65,24 @@ public final class TunnelController {
 
     // MARK: 检测
 
-    /// 不启动任何东西，只回答「现在能不能摸到 10.7.0.1」。
+    /// 不启动任何东西，只回答「现在能不能真的摸到设备」。
+    ///
+    /// 注意：不能只看「有没有 utun 接口」就判定就绪 —— 系统里可能存在别的 VPN
+    /// 留下的 utun，接口在、但 10.7.0.1 的端口并不通。所以这里以实际 TCP 探测为准，
+    /// utun 只用来解释「为什么不通」。
     public func probe() -> TunnelState {
-        if let utun = Self.activeUtunAddress() {
-            state = .connected(utun)
-            return state
-        }
-        let check = LinkProbe.canConnect(host: Self.loopbackHost, port: Self.remotePairingPort, timeout: 0.6)
-        if check.ok {
-            state = .connected("10.7.0.1 可达")
+        let remote = LinkProbe.canConnect(host: Self.loopbackHost, port: Self.remotePairingPort, timeout: 0.6)
+        if remote.ok {
+            state = .connected("10.7.0.1:\(Self.remotePairingPort) 可达")
             return state
         }
         let lockdown = LinkProbe.canConnect(host: Self.loopbackHost, port: Self.lockdownPort, timeout: 0.6)
         if lockdown.ok {
-            state = .connected("lockdown 可达")
+            state = .connected("10.7.0.1:\(Self.lockdownPort) 可达")
+            return state
+        }
+        if let utun = Self.activeUtunAddress() {
+            state = .failed("有 utun（\(utun)），但 10.7.0.1 的 49152 与 62078 都不通，回环扩展可能没在转发")
             return state
         }
         state = .disconnected

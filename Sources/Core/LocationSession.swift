@@ -314,18 +314,19 @@ public final class LocationSession: ObservableObject {
     // MARK: 连接
 
     private func connectLink(pairing: PairingRecord) async throws -> DeviceLink {
-        let kind = DeviceLinkKind(rawValue: preferences.string(forKey: "wrappin.link.kind") ?? "dvt") ?? .dvt
-        let link: DeviceLink = kind == .dvt ? DVTDiveLink() : LockdownDeviceLink()
-        let port = kind == .dvt ? TunnelController.remotePairingPort : TunnelController.lockdownPort
+        let stored = preferences.string(forKey: "wrappin.link.kind")
+        let preferred = stored.flatMap(DeviceLinkKind.init(rawValue:)) ?? .lockdownRaw
+        let link = AutoDeviceLink(preferring: preferred)
         let hostname = preferences.string(forKey: "wrappin.host.name") ?? "Gnoix"
 
         // FFI 调用是阻塞的，放到后台线程，避免卡住主线程（对应 WrapPin 的 timeout 保护）
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
+                    // 端口由 AutoDeviceLink 按实际链路决定（DVT→49152，其余→62078）
                     try link.connect(pairing: pairing.data,
                                      host: TunnelController.loopbackHost,
-                                     port: port,
+                                     port: TunnelController.lockdownPort,
                                      hostname: hostname)
                     continuation.resume()
                 } catch {

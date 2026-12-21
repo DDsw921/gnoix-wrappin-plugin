@@ -8,14 +8,20 @@
 //  一旦宿主版本改名/换路径，dlopen 插件时就会因未定义符号失败，整插件被判 failed。
 //  运行时按路径探测 + dlsym 取符号，缺失时只降级功能，不会连累插件加载。
 //
-//  用到的符号（与 idevice.h 一一对应）：
-//    rp_pairing_file_generate / from_bytes / to_bytes / free
-//    tunnel_create_rppairing        → AdapterHandle + RsdHandshakeHandle（RPPairing 隧道）
-//    remote_server_connect_rsd      → RemoteServerHandle（DVT service hub）
-//    location_simulation_new/set/clear/free
-//    idevice_tcp_provider_new       → IdeviceProviderHandle（lockdown 路径）
-//    lockdown_location_simulation_connect/set/clear/free
-//    idevice_error_free / idevice_data_free
+//  —— 关于「符号缺失」的实测结论（2026-12）——
+//  宿主的 IDevice.framework 里 **完全没有** location_simulation_* 与
+//  lockdown_location_simulation_* 这两组函数（不是被 strip，是编译产物本身就没这个
+//  功能：9.18MB 的 Rust 二进制里连符号字符串都搜不到）。而 idevice.h 是新版本、
+//  含这些声明 —— 头与库不同步。
+//
+//  因此本文件把符号表拆成「按组可选」：
+//    pairing / tunnel / provider / lockdown / rsd / dvt / lockdown_sim / core
+//  只要 pairing + tunnel + core 齐，隧道就能建；缺 dvt 组时改用
+//  LocationSimulation.swift 里自己拼的协议，而不是整体放弃。
+//
+//  实测可用（宿主版本 oilycn/Gnoix）：tunnel_create_rppairing、remote_server_connect_rsd、
+//  rsd_get_service_info、rsd_service_available、lockdownd_connect、lockdownd_start_service、
+//  lockdownd_get_value、idevice_new_tcp_socket、全套 plist_*、idevice_tcp_provider_new。
 //
 
 import Foundation
@@ -37,15 +43,15 @@ public struct IDeviceError: LocalizedError {
 
 // MARK: - C 函数签名
 
-private typealias FnErrPairingGen = @convention(c) (UnsafePointer<CChar>?, UnsafeMutablePointer<UnsafeMutableRawPointer?>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
-private typealias FnErrPairingFromBytes = @convention(c) (UnsafePointer<UInt8>?, UInt, UnsafeMutablePointer<UnsafeMutableRawPointer?>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
-private typealias FnErrPairingToBytes = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?, UnsafeMutablePointer<UInt>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
-private typealias FnVoidHandle = @convention(c) (UnsafeMutableRawPointer?) -> Void
-private typealias FnErrVoidHandle = @convention(c) (UnsafeMutableRawPointer?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
+typealias FnErrPairingGen = @convention(c) (UnsafePointer<CChar>?, UnsafeMutablePointer<UnsafeMutableRawPointer?>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
+typealias FnErrPairingFromBytes = @convention(c) (UnsafePointer<UInt8>?, UInt, UnsafeMutablePointer<UnsafeMutableRawPointer?>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
+typealias FnErrPairingToBytes = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?, UnsafeMutablePointer<UInt>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
+typealias FnVoidHandle = @convention(c) (UnsafeMutableRawPointer?) -> Void
+typealias FnErrVoidHandle = @convention(c) (UnsafeMutableRawPointer?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
 
-private typealias PinCallback = @convention(c) (UnsafeMutableRawPointer?) -> UnsafePointer<CChar>?
+typealias PinCallback = @convention(c) (UnsafeMutableRawPointer?) -> UnsafePointer<CChar>?
 
-private typealias FnErrTunnelCreate = @convention(c) (
+typealias FnErrTunnelCreate = @convention(c) (
     UnsafePointer<sockaddr>?,
     socklen_t,
     UnsafePointer<CChar>?,
@@ -56,47 +62,100 @@ private typealias FnErrTunnelCreate = @convention(c) (
     UnsafeMutablePointer<UnsafeMutableRawPointer?>?
 ) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
 
-private typealias FnErrHandleHandle = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, UnsafeMutablePointer<UnsafeMutableRawPointer?>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
-private typealias FnErrHandleOut = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutablePointer<UnsafeMutableRawPointer?>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
-private typealias FnErrSet = @convention(c) (UnsafeMutableRawPointer?, Double, Double) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
-private typealias FnErrSetStrings = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
+typealias FnErrHandleHandle = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, UnsafeMutablePointer<UnsafeMutableRawPointer?>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
+typealias FnErrHandleOut = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutablePointer<UnsafeMutableRawPointer?>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
+typealias FnErrSet = @convention(c) (UnsafeMutableRawPointer?, Double, Double) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
+typealias FnErrSetStrings = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
 
-private typealias FnErrProviderNew = @convention(c) (
+typealias FnErrProviderNew = @convention(c) (
     UnsafePointer<sockaddr>?,
     UnsafeMutableRawPointer?,
     UnsafePointer<CChar>?,
     UnsafeMutablePointer<UnsafeMutableRawPointer?>?
 ) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
 
-private typealias FnErrorFree = @convention(c) (UnsafeMutablePointer<IdeviceFfiErrorC>?) -> Void
-private typealias FnDataFree = @convention(c) (UnsafeMutablePointer<UInt8>?, UInt) -> Void
+typealias FnErrServiceAvailable = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafeMutablePointer<Bool>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
+typealias FnErrServiceInfo = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafeMutablePointer<UnsafeMutablePointer<WPCRsdService>?>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
+typealias FnErrGetValue = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafeMutablePointer<UnsafeMutableRawPointer?>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
+typealias FnErrStartService = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafeMutablePointer<UInt16>?, UnsafeMutablePointer<Bool>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
 
-private struct IDeviceSymbols {
-    var pairingGenerate: FnErrPairingGen
-    var pairingFromBytes: FnErrPairingFromBytes
-    var pairingToBytes: FnErrPairingToBytes
-    var pairingFree: FnVoidHandle
+typealias FnPlistToXML = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?, UnsafeMutablePointer<UInt32>?) -> Void
+typealias FnPlistToBin = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?, UnsafeMutablePointer<UInt32>?) -> Void
+typealias FnPlistFree = @convention(c) (UnsafeMutableRawPointer?) -> Void
+typealias FnMemFree = @convention(c) (UnsafeMutableRawPointer?) -> Void
 
-    var tunnelCreateRPPairing: FnErrTunnelCreate
-    var adapterFree: FnVoidHandle
-    var rsdHandshakeFree: FnVoidHandle
+typealias FnErrorFree = @convention(c) (UnsafeMutablePointer<IdeviceFfiErrorC>?) -> Void
+typealias FnDataFree = @convention(c) (UnsafeMutablePointer<UInt8>?, UInt) -> Void
 
-    var remoteServerConnectRSD: FnErrHandleHandle
-    var remoteServerFree: FnVoidHandle
-    var locationSimNew: FnErrHandleOut
-    var locationSimSet: FnErrSet
-    var locationSimClear: FnErrVoidHandle
-    var locationSimFree: FnVoidHandle
+/// 全部符号都是可选的：缺哪组就关掉哪条路径，不再整体失败。
+struct IDeviceSymbols {
+    // pairing
+    var pairingGenerate: FnErrPairingGen?
+    var pairingFromBytes: FnErrPairingFromBytes?
+    var pairingToBytes: FnErrPairingToBytes?
+    var pairingFree: FnVoidHandle?
 
-    var tcpProviderNew: FnErrProviderNew
-    var providerFree: FnVoidHandle
-    var lockdownSimConnect: FnErrHandleOut
-    var lockdownSimSet: FnErrSetStrings
-    var lockdownSimClear: FnErrVoidHandle
-    var lockdownSimFree: FnVoidHandle
+    // RPPairing 隧道
+    var tunnelCreateRPPairing: FnErrTunnelCreate?
+    var adapterFree: FnVoidHandle?
+    var rsdHandshakeFree: FnVoidHandle?
 
-    var errorFree: FnErrorFree
-    var dataFree: FnDataFree
+    // RSD 服务查询
+    var rsdServiceAvailable: FnErrServiceAvailable?
+    var rsdGetServiceInfo: FnErrServiceInfo?
+
+    // DVT（iOS 17+）
+    var remoteServerConnectRSD: FnErrHandleHandle?
+    var remoteServerFree: FnVoidHandle?
+    var locationSimNew: FnErrHandleOut?
+    var locationSimSet: FnErrSet?
+    var locationSimClear: FnErrVoidHandle?
+    var locationSimFree: FnVoidHandle?
+
+    // provider + lockdown
+    var tcpProviderNew: FnErrProviderNew?
+    var providerFree: FnVoidHandle?
+    var lockdowndConnect: FnErrHandleOut?
+    var lockdowndClientFree: FnVoidHandle?
+    var lockdowndGetValue: FnErrGetValue?
+    var lockdowndStartService: FnErrStartService?
+
+    // lockdown 版定位模拟（iOS 16 及以下）
+    var lockdownSimConnect: FnErrHandleOut?
+    var lockdownSimSet: FnErrSetStrings?
+    var lockdownSimClear: FnErrVoidHandle?
+    var lockdownSimFree: FnVoidHandle?
+
+    // plist（用于读取 lockdownd 返回值）
+    var plistToXML: FnPlistToXML?
+    var plistToBin: FnPlistToBin?
+    var plistFree: FnPlistFree?
+    var plistMemFree: FnMemFree?
+
+    // core
+    var errorFree: FnErrorFree?
+    var dataFree: FnDataFree?
+}
+
+// MARK: - 能力报告
+
+/// 宿主 IDevice.framework 的能力快照，供诊断页原样展示给用户复制。
+public struct IDeviceCapabilities {
+    public var loadedPath: String?
+    public var exported: [String] = []
+    public var missing: [String: [String]] = [:]
+    public var availableGroups: [String] = []
+
+    /// DVT 路径要求：remote_server 封装 + location_simulation 封装都在。
+    public var dvtLocationSim: Bool {
+        availableGroups.contains("location_sim") && availableGroups.contains("remote_server")
+    }
+    public var lockdownLocationSim: Bool { availableGroups.contains("lockdown_sim") }
+    /// 隧道能建：pairing 组已包含 rp_pairing_file_* + tunnel_create_rppairing 等
+    public var canBuildTunnel: Bool { availableGroups.contains("pairing") && availableGroups.contains("core") }
+    public var canUseLockdown: Bool {
+        canBuildTunnel && availableGroups.contains("tcp_provider") && availableGroups.contains("lockdown")
+    }
 }
 
 // MARK: - 门面
@@ -114,6 +173,9 @@ public final class IDeviceFFI {
 
     /// 加载失败时的逐条诊断（每条是一个候选路径的 dlopen/dlsym 结果）。
     public private(set) var failureDetail: String = ""
+
+    /// 最近一次 prepare() 的能力快照。
+    public private(set) var capabilities = IDeviceCapabilities()
 
     private init() {}
 
@@ -144,59 +206,37 @@ public final class IDeviceFFI {
                 log.append("\(path) → dlopen 失败：\(err)")
                 continue
             }
-            if let table = Self.resolve(in: opened) {
-                handle = opened
-                symbols = table
-                loadedPath = path
-                failureDetail = ""
-                return true
+            let (table, caps) = Self.resolve(in: opened, path: path)
+            guard caps.canBuildTunnel else {
+                let essential = (caps.missing["core"] ?? []) + (caps.missing["pairing"] ?? [])
+                log.append("\(path) → 已打开，但缺少隧道必需符号：\(essential.joined(separator: ", "))")
+                dlclose(opened)
+                continue
             }
-            log.append("\(path) → dlopen 成功，但缺少符号：\(Self.missingSymbols(in: opened).joined(separator: ", "))")
-            dlclose(opened)
-        }
-
-        // 最后兜底：若宿主已把符号暴露到全局作用域（RTLD_GLOBAL），可直接命中
-        if let global = UnsafeMutableRawPointer(bitPattern: -2),
-           let table = Self.resolve(in: global) {
+            handle = opened
             symbols = table
-            loadedPath = "<宿主已载入，经全局符号域命中>"
+            capabilities = caps
+            loadedPath = path
             failureDetail = ""
             return true
         }
-        log.append("全局符号域（RTLD_DEFAULT）也未命中")
+
+        // 兜底：宿主若已把符号暴露到全局作用域（RTLD_GLOBAL），可直接命中
+        if let global = UnsafeMutableRawPointer(bitPattern: -2) {
+            let (table, caps) = Self.resolve(in: global, path: "<全局符号域>")
+            if caps.canBuildTunnel {
+                symbols = table
+                capabilities = caps
+                loadedPath = "<宿主已载入，经全局符号域命中>"
+                failureDetail = ""
+                return true
+            }
+            log.append("全局符号域（RTLD_DEFAULT）也未命中隧道必需符号")
+        }
 
         failureDetail = log.joined(separator: "\n")
         return false
     }
-
-    /// 只用于诊断：列出在给定句柄里取不到的必需符号。
-    private static func missingSymbols(in handle: UnsafeMutableRawPointer) -> [String] {
-        Self.requiredSymbols.filter { dlsym(handle, $0) == nil }
-    }
-
-    private static let requiredSymbols: [String] = [
-        "rp_pairing_file_generate",
-        "rp_pairing_file_from_bytes",
-        "rp_pairing_file_to_bytes",
-        "rp_pairing_file_free",
-        "tunnel_create_rppairing",
-        "adapter_free",
-        "rsd_handshake_free",
-        "remote_server_connect_rsd",
-        "remote_server_free",
-        "location_simulation_new",
-        "location_simulation_set",
-        "location_simulation_clear",
-        "location_simulation_free",
-        "idevice_tcp_provider_new",
-        "idevice_provider_free",
-        "lockdown_location_simulation_connect",
-        "lockdown_location_simulation_set",
-        "lockdown_location_simulation_clear",
-        "lockdown_location_simulation_free",
-        "idevice_error_free",
-        "idevice_data_free"
-    ]
 
     private static var candidatePaths: [String] {
         var paths: [String] = []
@@ -211,7 +251,7 @@ public final class IDeviceFFI {
         return paths
     }
 
-    private static func resolve(in handle: UnsafeMutableRawPointer) -> IDeviceSymbols? {
+    private static func resolve(in handle: UnsafeMutableRawPointer, path: String) -> (IDeviceSymbols, IDeviceCapabilities) {
         // RTLD_DEFAULT = (void *)-2，宿主若已把符号暴露到全局作用域可直接命中
         let global = UnsafeMutableRawPointer(bitPattern: -2)
 
@@ -219,51 +259,69 @@ public final class IDeviceFFI {
             dlsym(handle, name) ?? dlsym(global, name)
         }
 
-        guard let generate = sym("rp_pairing_file_generate"),
-              let fromBytes = sym("rp_pairing_file_from_bytes"),
-              let toBytes = sym("rp_pairing_file_to_bytes"),
-              let pairingFree = sym("rp_pairing_file_free"),
-              let tunnel = sym("tunnel_create_rppairing"),
-              let adapterFree = sym("adapter_free"),
-              let rsdFree = sym("rsd_handshake_free"),
-              let serverConnect = sym("remote_server_connect_rsd"),
-              let serverFree = sym("remote_server_free"),
-              let simNew = sym("location_simulation_new"),
-              let simSet = sym("location_simulation_set"),
-              let simClear = sym("location_simulation_clear"),
-              let simFree = sym("location_simulation_free"),
-              let providerNew = sym("idevice_tcp_provider_new"),
-              let providerFree = sym("idevice_provider_free"),
-              let lockSimConnect = sym("lockdown_location_simulation_connect"),
-              let lockSimSet = sym("lockdown_location_simulation_set"),
-              let lockSimClear = sym("lockdown_location_simulation_clear"),
-              let lockSimFree = sym("lockdown_location_simulation_free"),
-              let errorFree = sym("idevice_error_free"),
-              let dataFree = sym("idevice_data_free") else { return nil }
+        // 全量探测：SymbolCatalog 里的每一个候选都试一次，命中的留作报告。
+        var exported: [String] = []
+        for name in SymbolCatalog.all where sym(name) != nil {
+            exported.append(name)
+        }
 
-        return IDeviceSymbols(
-            pairingGenerate: unsafeBitCast(generate, to: FnErrPairingGen.self),
-            pairingFromBytes: unsafeBitCast(fromBytes, to: FnErrPairingFromBytes.self),
-            pairingToBytes: unsafeBitCast(toBytes, to: FnErrPairingToBytes.self),
-            pairingFree: unsafeBitCast(pairingFree, to: FnVoidHandle.self),
-            tunnelCreateRPPairing: unsafeBitCast(tunnel, to: FnErrTunnelCreate.self),
-            adapterFree: unsafeBitCast(adapterFree, to: FnVoidHandle.self),
-            rsdHandshakeFree: unsafeBitCast(rsdFree, to: FnVoidHandle.self),
-            remoteServerConnectRSD: unsafeBitCast(serverConnect, to: FnErrHandleHandle.self),
-            remoteServerFree: unsafeBitCast(serverFree, to: FnVoidHandle.self),
-            locationSimNew: unsafeBitCast(simNew, to: FnErrHandleOut.self),
-            locationSimSet: unsafeBitCast(simSet, to: FnErrSet.self),
-            locationSimClear: unsafeBitCast(simClear, to: FnErrVoidHandle.self),
-            locationSimFree: unsafeBitCast(simFree, to: FnVoidHandle.self),
-            tcpProviderNew: unsafeBitCast(providerNew, to: FnErrProviderNew.self),
-            providerFree: unsafeBitCast(providerFree, to: FnVoidHandle.self),
-            lockdownSimConnect: unsafeBitCast(lockSimConnect, to: FnErrHandleOut.self),
-            lockdownSimSet: unsafeBitCast(lockSimSet, to: FnErrSetStrings.self),
-            lockdownSimClear: unsafeBitCast(lockSimClear, to: FnErrVoidHandle.self),
-            lockdownSimFree: unsafeBitCast(lockSimFree, to: FnVoidHandle.self),
-            errorFree: unsafeBitCast(errorFree, to: FnErrorFree.self),
-            dataFree: unsafeBitCast(dataFree, to: FnDataFree.self)
-        )
+        var caps = IDeviceCapabilities()
+        caps.loadedPath = path
+        caps.exported = exported
+        let exportedSet = Set(exported)
+
+        // 组可用性只看「必需子集」：宿主没编译的可选函数不拖垮整组
+        for group in SymbolCatalog.order {
+            guard let names = SymbolCatalog.required[group] else { continue }
+            let miss = names.filter { !exportedSet.contains($0) }
+            if miss.isEmpty {
+                caps.availableGroups.append(group)
+            } else {
+                caps.missing[group] = miss
+            }
+        }
+
+        var s = IDeviceSymbols()
+        s.pairingGenerate = sym("rp_pairing_file_generate").map { unsafeBitCast($0, to: FnErrPairingGen.self) }
+        s.pairingFromBytes = sym("rp_pairing_file_from_bytes").map { unsafeBitCast($0, to: FnErrPairingFromBytes.self) }
+        s.pairingToBytes = sym("rp_pairing_file_to_bytes").map { unsafeBitCast($0, to: FnErrPairingToBytes.self) }
+        s.pairingFree = sym("rp_pairing_file_free").map { unsafeBitCast($0, to: FnVoidHandle.self) }
+
+        s.tunnelCreateRPPairing = sym("tunnel_create_rppairing").map { unsafeBitCast($0, to: FnErrTunnelCreate.self) }
+        s.adapterFree = sym("adapter_free").map { unsafeBitCast($0, to: FnVoidHandle.self) }
+        s.rsdHandshakeFree = sym("rsd_handshake_free").map { unsafeBitCast($0, to: FnVoidHandle.self) }
+
+        s.rsdServiceAvailable = sym("rsd_service_available").map { unsafeBitCast($0, to: FnErrServiceAvailable.self) }
+        s.rsdGetServiceInfo = sym("rsd_get_service_info").map { unsafeBitCast($0, to: FnErrServiceInfo.self) }
+
+        s.remoteServerConnectRSD = sym("remote_server_connect_rsd").map { unsafeBitCast($0, to: FnErrHandleHandle.self) }
+        s.remoteServerFree = sym("remote_server_free").map { unsafeBitCast($0, to: FnVoidHandle.self) }
+        s.locationSimNew = sym("location_simulation_new").map { unsafeBitCast($0, to: FnErrHandleOut.self) }
+        s.locationSimSet = sym("location_simulation_set").map { unsafeBitCast($0, to: FnErrSet.self) }
+        s.locationSimClear = sym("location_simulation_clear").map { unsafeBitCast($0, to: FnErrVoidHandle.self) }
+        s.locationSimFree = sym("location_simulation_free").map { unsafeBitCast($0, to: FnVoidHandle.self) }
+
+        s.tcpProviderNew = sym("idevice_tcp_provider_new").map { unsafeBitCast($0, to: FnErrProviderNew.self) }
+        s.providerFree = sym("idevice_provider_free").map { unsafeBitCast($0, to: FnVoidHandle.self) }
+        s.lockdowndConnect = sym("lockdownd_connect").map { unsafeBitCast($0, to: FnErrHandleOut.self) }
+        s.lockdowndClientFree = sym("lockdownd_client_free").map { unsafeBitCast($0, to: FnVoidHandle.self) }
+        s.lockdowndGetValue = sym("lockdownd_get_value").map { unsafeBitCast($0, to: FnErrGetValue.self) }
+        s.lockdowndStartService = sym("lockdownd_start_service").map { unsafeBitCast($0, to: FnErrStartService.self) }
+
+        s.lockdownSimConnect = sym("lockdown_location_simulation_connect").map { unsafeBitCast($0, to: FnErrHandleOut.self) }
+        s.lockdownSimSet = sym("lockdown_location_simulation_set").map { unsafeBitCast($0, to: FnErrSetStrings.self) }
+        s.lockdownSimClear = sym("lockdown_location_simulation_clear").map { unsafeBitCast($0, to: FnErrVoidHandle.self) }
+        s.lockdownSimFree = sym("lockdown_location_simulation_free").map { unsafeBitCast($0, to: FnVoidHandle.self) }
+
+        s.plistToXML = sym("plist_to_xml").map { unsafeBitCast($0, to: FnPlistToXML.self) }
+        s.plistToBin = sym("plist_to_bin").map { unsafeBitCast($0, to: FnPlistToBin.self) }
+        s.plistFree = sym("plist_free").map { unsafeBitCast($0, to: FnPlistFree.self) }
+        s.plistMemFree = sym("plist_mem_free").map { unsafeBitCast($0, to: FnMemFree.self) }
+
+        s.errorFree = sym("idevice_error_free").map { unsafeBitCast($0, to: FnErrorFree.self) }
+        s.dataFree = sym("idevice_data_free").map { unsafeBitCast($0, to: FnDataFree.self) }
+
+        return (s, caps)
     }
 
     fileprivate func table() throws -> IDeviceSymbols {
@@ -284,9 +342,48 @@ public final class IDeviceFFI {
         let message = error.pointee.message.map { String(cString: $0) } ?? ""
         let code = error.pointee.code
         let subCode = error.pointee.subCode
-        if let symbols { symbols.errorFree(error) }
+        if let symbols { symbols.errorFree?(error) }
         throw IDeviceError(code: code, subCode: subCode,
                            message: message.isEmpty ? context : "\(context)：\(message)")
+    }
+
+    /// 不抛异常的版本：只把错误转成字符串，供诊断用。
+    fileprivate func describe(_ error: UnsafeMutablePointer<IdeviceFfiErrorC>?) -> String? {
+        guard let error else { return nil }
+        let message = error.pointee.message.map { String(cString: $0) } ?? ""
+        let code = error.pointee.code
+        let subCode = error.pointee.subCode
+        if let symbols { symbols.errorFree?(error) }
+        return message.isEmpty ? "code \(code)/\(subCode)" : "\(message)（\(code)/\(subCode)）"
+    }
+
+    /// 宿主导出能力的中文报告，供诊断面板原样展示（可复制）。
+    public func capabilityReport() -> String {
+        let caps = capabilities
+        var lines: [String] = []
+        if let path = caps.loadedPath { lines.append("加载路径：\(path)") }
+        lines.append("命中候选符号：\(caps.exported.count)/\(SymbolCatalog.all.count)")
+
+        for group in SymbolCatalog.order {
+            if caps.availableGroups.contains(group) {
+                lines.append("✓ \(group)")
+            } else if let missing = caps.missing[group], !missing.isEmpty {
+                let head = missing.prefix(4).joined(separator: ", ")
+                let tail = missing.count > 4 ? " 等 \(missing.count) 个" : ""
+                lines.append("✗ \(group)：\(head)\(tail)")
+            }
+        }
+
+        lines.append(caps.dvtLocationSim
+                     ? "DVT 定位封装：可用"
+                     : "DVT 定位封装：宿主未编译（缺 location_simulation_*）")
+        lines.append(caps.lockdownLocationSim
+                     ? "Lockdown 定位封装：可用"
+                     : "Lockdown 定位封装：宿主未编译（缺 lockdown_location_simulation_*）")
+        lines.append(caps.canUseLockdown
+                     ? "自建协议前提：满足（provider + lockdownd 齐备）"
+                     : "自建协议前提：不足")
+        return lines.joined(separator: "\n")
     }
 }
 
@@ -296,10 +393,13 @@ public extension IDeviceFFI {
 
     func pairingHandle(from data: Data) throws -> UnsafeMutableRawPointer {
         let symbols = try table()
+        guard let fromBytes = symbols.pairingFromBytes else {
+            throw IDeviceError(code: -1, subCode: 0, message: "宿主未导出 rp_pairing_file_from_bytes")
+        }
         var handle: UnsafeMutableRawPointer?
         let error = data.withUnsafeBytes { raw -> UnsafeMutablePointer<IdeviceFfiErrorC>? in
             guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
-            return symbols.pairingFromBytes(base, UInt(data.count), &handle)
+            return fromBytes(base, UInt(data.count), &handle)
         }
         try check(error, context: "RPPairing 文件解析失败")
         guard let handle else {
@@ -310,19 +410,25 @@ public extension IDeviceFFI {
 
     func pairingData(_ handle: UnsafeMutableRawPointer) throws -> Data {
         let symbols = try table()
+        guard let toBytes = symbols.pairingToBytes else {
+            throw IDeviceError(code: -1, subCode: 0, message: "宿主未导出 rp_pairing_file_to_bytes")
+        }
         var buffer: UnsafeMutablePointer<UInt8>?
         var length: UInt = 0
-        let error = symbols.pairingToBytes(handle, &buffer, &length)
+        let error = toBytes(handle, &buffer, &length)
         try check(error, context: "RPPairing 序列化失败")
         guard let buffer else { return Data() }
-        defer { symbols.dataFree(buffer, length) }
+        defer { symbols.dataFree?(buffer, length) }
         return Data(bytes: buffer, count: Int(length))
     }
 
     func generatePairingFile(hostname: String) throws -> (handle: UnsafeMutableRawPointer, data: Data) {
         let symbols = try table()
+        guard let generate = symbols.pairingGenerate else {
+            throw IDeviceError(code: -1, subCode: 0, message: "宿主未导出 rp_pairing_file_generate")
+        }
         var handle: UnsafeMutableRawPointer?
-        let error = symbols.pairingGenerate(hostname, &handle)
+        let error = generate(hostname, &handle)
         try check(error, context: "生成 RPPairing 文件失败")
         guard let handle else {
             throw IDeviceError(code: -1, subCode: 0, message: "生成 RPPairing 文件失败")
@@ -333,13 +439,15 @@ public extension IDeviceFFI {
 
     func freePairing(_ handle: UnsafeMutableRawPointer?) {
         guard let handle, let symbols else { return }
-        symbols.pairingFree(handle)
+        symbols.pairingFree?(handle)
     }
 }
 
 // MARK: - 设备会话
 
 /// iOS 17+ 的 DVT 定位会话：隧道 → RSD → DVT → LocationSimulation。
+/// 注意：宿主 IDevice.framework 通常**没有**导出 location_simulation_*，
+/// 此时 open() 会明确报错，上层应改用 SelfMadeLocationSimulation。
 public final class DVTSession {
 
     private let symbols: IDeviceSymbols
@@ -357,21 +465,33 @@ public final class DVTSession {
     }
 
     public var isReady: Bool { simulation != nil }
+    /// 宿主是否具备 DVT 定位模拟的封装函数。
+    public var isSupported: Bool {
+        symbols.locationSimNew != nil && symbols.locationSimSet != nil
+    }
+    /// RSD handshake，供上层查询服务端口用。
+    public var rsdHandshake: UnsafeMutableRawPointer? { handshake }
 
     /// 依次打开 DVT service hub 与 LocationSimulation 通道。
     public func open() throws {
         let ffi = IDeviceFFI.shared
+        guard let connect = symbols.remoteServerConnectRSD else {
+            throw IDeviceError(code: -1, subCode: 0, message: "宿主未导出 remote_server_connect_rsd")
+        }
         var serverHandle: UnsafeMutableRawPointer?
-        try ffi.check(symbols.remoteServerConnectRSD(adapter, handshake, &serverHandle),
+        try ffi.check(connect(adapter, handshake, &serverHandle),
                       context: "打开 DVT 服务失败")
         guard let serverHandle else {
             throw IDeviceError(code: -1, subCode: 0, message: "打开 DVT 服务失败")
         }
         server = serverHandle
 
+        guard let simNew = symbols.locationSimNew else {
+            throw IDeviceError(code: -1, subCode: 0,
+                               message: "宿主的 IDevice.framework 没有编译定位模拟功能（缺 location_simulation_*），DVT 通道无法使用")
+        }
         var simHandle: UnsafeMutableRawPointer?
-        try ffi.check(symbols.locationSimNew(serverHandle, &simHandle),
-                      context: "打开定位模拟服务失败")
+        try ffi.check(simNew(serverHandle, &simHandle), context: "打开定位模拟服务失败")
         guard let simHandle else {
             throw IDeviceError(code: -1, subCode: 0, message: "打开定位模拟服务失败")
         }
@@ -379,24 +499,23 @@ public final class DVTSession {
     }
 
     public func setLocation(latitude: Double, longitude: Double) throws {
-        guard let simulation else {
+        guard let simulation, let set = symbols.locationSimSet else {
             throw IDeviceError(code: -1, subCode: 0, message: "定位服务未就绪")
         }
-        try IDeviceFFI.shared.check(symbols.locationSimSet(simulation, latitude, longitude),
+        try IDeviceFFI.shared.check(set(simulation, latitude, longitude),
                                     context: "设置模拟位置失败")
     }
 
     public func clearLocation() throws {
-        guard let simulation else { return }
-        try IDeviceFFI.shared.check(symbols.locationSimClear(simulation),
-                                    context: "清除模拟位置失败")
+        guard let simulation, let clear = symbols.locationSimClear else { return }
+        try IDeviceFFI.shared.check(clear(simulation), context: "清除模拟位置失败")
     }
 
     public func close() {
-        if let simulation { symbols.locationSimFree(simulation) }
-        if let server { symbols.remoteServerFree(server) }
-        if let handshake { symbols.rsdHandshakeFree(handshake) }
-        if let adapter { symbols.adapterFree(adapter) }
+        if let simulation { symbols.locationSimFree?(simulation) }
+        if let server { symbols.remoteServerFree?(server) }
+        if let handshake { symbols.rsdHandshakeFree?(handshake) }
+        if let adapter { symbols.adapterFree?(adapter) }
         simulation = nil
         server = nil
         handshake = nil
@@ -406,7 +525,7 @@ public final class DVTSession {
     deinit { close() }
 }
 
-/// iOS 16 及以下的 lockdown 定位会话（需已挂载开发者镜像）。
+/// iOS 16 及以下的 lockdown 定位会话（宿主导出了 lockdown_location_simulation_* 时才可用）。
 public final class LockdownSession {
 
     private let symbols: IDeviceSymbols
@@ -418,9 +537,15 @@ public final class LockdownSession {
         self.provider = provider
     }
 
+    public var isReady: Bool { simulation != nil }
+
     public func open() throws {
+        guard let connect = symbols.lockdownSimConnect else {
+            throw IDeviceError(code: -1, subCode: 0,
+                               message: "宿主的 IDevice.framework 没有编译 lockdown 定位模拟功能")
+        }
         var handle: UnsafeMutableRawPointer?
-        try IDeviceFFI.shared.check(symbols.lockdownSimConnect(provider, &handle),
+        try IDeviceFFI.shared.check(connect(provider, &handle),
                                     context: "打开 lockdown 定位服务失败")
         guard let handle else {
             throw IDeviceError(code: -1, subCode: 0, message: "打开 lockdown 定位服务失败")
@@ -429,24 +554,23 @@ public final class LockdownSession {
     }
 
     public func setLocation(latitude: Double, longitude: Double) throws {
-        guard let simulation else {
+        guard let simulation, let set = symbols.lockdownSimSet else {
             throw IDeviceError(code: -1, subCode: 0, message: "定位服务未就绪")
         }
         let lat = String(format: "%.8f", latitude)
         let lon = String(format: "%.8f", longitude)
-        try IDeviceFFI.shared.check(symbols.lockdownSimSet(simulation, lat, lon),
+        try IDeviceFFI.shared.check(set(simulation, lat, lon),
                                     context: "设置模拟位置失败")
     }
 
     public func clearLocation() throws {
-        guard let simulation else { return }
-        try IDeviceFFI.shared.check(symbols.lockdownSimClear(simulation),
-                                    context: "清除模拟位置失败")
+        guard let simulation, let clear = symbols.lockdownSimClear else { return }
+        try IDeviceFFI.shared.check(clear(simulation), context: "清除模拟位置失败")
     }
 
     public func close() {
-        if let simulation { symbols.lockdownSimFree(simulation) }
-        if let provider { symbols.providerFree(provider) }
+        if let simulation { symbols.lockdownSimFree?(simulation) }
+        if let provider { symbols.providerFree?(provider) }
         simulation = nil
         provider = nil
     }
@@ -463,14 +587,17 @@ public extension IDeviceFFI {
                         hostname: String,
                         pinProvider: (() -> String?)? = nil) throws -> DVTSession {
         let symbols = try table()
+        guard let tunnel = symbols.tunnelCreateRPPairing else {
+            throw IDeviceError(code: -1, subCode: 0, message: "宿主未导出 tunnel_create_rppairing")
+        }
         let pairingHandle = try pairingHandle(from: pairing)
-        defer { symbols.pairingFree(pairingHandle) }
+        defer { symbols.pairingFree?(pairingHandle) }
 
         var adapter: UnsafeMutableRawPointer?
         var handshake: UnsafeMutableRawPointer?
 
         let error = withSockaddr(host: host, port: port) { sock, length in
-            symbols.tunnelCreateRPPairing(
+            tunnel(
                 sock,
                 length,
                 hostname,
@@ -494,11 +621,14 @@ public extension IDeviceFFI {
     /// 建立 iOS 16 及以下的 lockdown 会话。
     func makeLockdownSession(pairing: Data, host: String, port: UInt16) throws -> LockdownSession {
         let symbols = try table()
+        guard let providerNew = symbols.tcpProviderNew else {
+            throw IDeviceError(code: -1, subCode: 0, message: "宿主未导出 idevice_tcp_provider_new")
+        }
         let pairingHandle = try pairingHandle(from: pairing)
 
         var provider: UnsafeMutableRawPointer?
         let error = withSockaddr(host: host, port: port) { sock, _ in
-            symbols.tcpProviderNew(sock, pairingHandle, "WrapPinLocation", &provider)
+            providerNew(sock, pairingHandle, "WrapPinLocation", &provider)
         }
         // 注意：idevice_tcp_provider_new 会消费 pairing 句柄，无论成功与否都不再自行释放。
         try check(error, context: "创建 lockdown provider 失败")
@@ -528,7 +658,7 @@ private extension IDeviceFFI {
     }
 
     /// 把 Swift 闭包桥接成 C 回调；回调必须返回进程内常驻的 C 字符串，
-    /// 所以这里用 thread-local 缓冲区暂存 PIN，保证生命周期覆盖一次调用。
+    /// 所以这里用全局缓冲区暂存 PIN，保证生命周期覆盖一次调用。
     static func bridgePin(_ provider: (() -> String?)?) -> PinCallback? {
         guard let provider else { return nil }
         PinBridge.storage = provider
@@ -544,9 +674,22 @@ private enum PinBridge {
     private static var buffer = [CChar](repeating: 0, count: 64)
 
     static func cString(_ value: String) -> UnsafePointer<CChar>? {
-        buffer.withUnsafeMutableBufferPointer { _ in }
         let bytes = Array(value.utf8CString)
         buffer = bytes + [CChar](repeating: 0, count: max(0, 64 - bytes.count))
         return buffer.withUnsafeBufferPointer { $0.baseAddress }
+    }
+}
+
+// MARK: - 内部共享
+
+extension IDeviceFFI {
+    /// 供 LocationSimulation.swift 复用的符号表与 socketaddr 工具。
+    func sharedSymbols() throws -> IDeviceSymbols { try table() }
+    func sharedSockaddr<T>(host: String, port: UInt16, _ body: (UnsafePointer<sockaddr>?, socklen_t) -> T) -> T {
+        withSockaddr(host: host, port: port, body)
+    }
+    func sharedDescribe(_ error: UnsafeMutablePointer<IdeviceFfiErrorC>?) -> String? { describe(error) }
+    func sharedCheck(_ error: UnsafeMutablePointer<IdeviceFfiErrorC>?, context: String) throws {
+        try check(error, context: context)
     }
 }
