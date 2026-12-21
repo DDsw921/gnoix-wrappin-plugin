@@ -37,6 +37,9 @@ public struct PairingSheet: View {
                         if let udid = record.deviceUDID, !udid.isEmpty {
                             LabeledContent("UDID", value: String(udid.prefix(16)) + "…")
                         }
+                        if let id = record.recordIdentifier, !id.isEmpty, record.deviceUDID == nil {
+                            LabeledContent("记录标识", value: String(id.prefix(16)) + "…")
+                        }
                         if let serial = record.serialNumber, !serial.isEmpty {
                             LabeledContent("序列号", value: serial)
                         }
@@ -76,7 +79,7 @@ public struct PairingSheet: View {
                 } header: {
                     Text("导入 / 导出")
                 } footer: {
-                    Text("配对记录只保存在本机钥匙串，插件不会上传。导入前会校验 plist 结构与 altIRK，避免把无效文件写进去。")
+                    Text("配对记录只保存在本机钥匙串，插件不会上传。导入前会校验 plist 结构，并由 private_key 推导 public_key 比对，确认是一对自洽的 Ed25519 密钥。")
                 }
 
                 Section("怎么拿到 RPPairing") {
