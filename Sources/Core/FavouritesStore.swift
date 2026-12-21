@@ -8,6 +8,7 @@
 //
 
 import Foundation
+import GnoixPluginKit
 
 public struct HistoryEntry: Codable, Identifiable, Equatable {
     public var id: UUID

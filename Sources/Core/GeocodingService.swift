@@ -12,6 +12,7 @@
 
 import Foundation
 import CoreLocation
+import GnoixPluginKit
 
 public enum SearchScope: String, CaseIterable, Identifiable {
     case domestic

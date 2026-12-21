@@ -68,6 +68,7 @@ xcrun --sdk iphoneos swiftc \
   -O -whole-module-optimization \
   -F "$FW_DIR" \
   -framework GnoixPluginKit \
+  -import-objc-header "$ROOT/Sources/Support/WrapPinFFI.h" \
   -Xlinker -undefined -Xlinker dynamic_lookup \
   -Xlinker -rpath -Xlinker @executable_path/Frameworks \
   -Xlinker -install_name -Xlinker "@rpath/$MODULE.framework/$MODULE" \

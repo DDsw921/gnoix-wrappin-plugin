@@ -10,6 +10,7 @@ import Foundation
 import SwiftUI
 import MapKit
 import Combine
+import GnoixPluginKit
 
 @MainActor
 public final class WrapPinViewModel: ObservableObject {

@@ -15,6 +15,7 @@
 import Foundation
 import CoreLocation
 import Combine
+import GnoixPluginKit
 
 @MainActor
 public final class LocationSession: ObservableObject {

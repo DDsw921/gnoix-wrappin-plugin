@@ -19,6 +19,7 @@
 import Foundation
 import Darwin
 import NetworkExtension
+import GnoixPluginKit
 
 public enum TunnelState: Equatable {
     case unknown

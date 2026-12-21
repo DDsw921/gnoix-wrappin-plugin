@@ -13,6 +13,7 @@
 
 import Foundation
 import Security
+import GnoixPluginKit
 
 public struct PairingRecord: Equatable {
     public var data: Data

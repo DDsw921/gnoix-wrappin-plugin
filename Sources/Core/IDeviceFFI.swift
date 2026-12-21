@@ -21,12 +21,9 @@
 import Foundation
 import Darwin
 
-/// 与 C 头文件中的 struct IdeviceFfiError 布局一致。
-struct IdeviceFfiErrorC {
-    var code: Int32
-    var subCode: Int32
-    var message: UnsafePointer<CChar>?
-}
+/// 与 C 头文件中的 struct IdeviceFfiError 布局一致（定义见 Sources/Support/WrapPinFFI.h）。
+/// 必须是导入的 C 结构体，否则 @convention(c) 会报 not representable in Objective-C。
+typealias IdeviceFfiErrorC = WPFfiError
 
 public struct IDeviceError: LocalizedError {
     public let code: Int32
