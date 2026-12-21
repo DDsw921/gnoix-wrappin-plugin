@@ -315,11 +315,28 @@ public final class RSDTunnel {
             throw IDeviceError(code: -1, subCode: 0,
                                message: "连接服务端口 \(port) 失败：\(ffi.sharedDescribe(error) ?? "未知")")
         }
-        guard let stream else {
+        guard let opaque = stream else {
             throw IDeviceError(code: -1, subCode: 0, message: "连接服务端口 \(port) 失败：无返回句柄")
         }
-        TraceLog.step("RSD：服务流已打开")
-        return stream
+        // v1.0.18：绕过上游 idevice_ffi 的类型 bug。
+        //
+        // jkcoxson/idevice 的 ffi/src/adapter.rs 里：
+        //   adapter_connect 返回 Box<ReadWriteOpaque>，
+        //     ReadWriteOpaque 是 #[repr(C)] { inner: Option<Box<dyn ReadWrite>> }，
+        //     inner 里装的是 Box::new(StreamHandle)（fat pointer：data_ptr + vtable_ptr）。
+        //   adapter_send / adapter_recv / adapter_stream_close 却把同一个指针当成
+        //     *mut AdapterStreamHandle（即 StreamHandle 本体）直接 &mut (*handle).0。
+        //   两者差了一层装箱，直接把 adapter_connect 的返回值传给 adapter_send
+        //   会把 vtable 指针当 Arc 解引用 → 宿主必崩（v1.0.17 已坐实）。
+        //
+        // Option<Box<dyn ReadWrite>> 用 null data_ptr 作 niche，布局等同 fat pointer，
+        // 因此 opaque 偏移 0 的前 8 字节正是 Box<StreamHandle> 的裸指针，
+        // 也就是 adapter_send 真正需要的 AdapterStreamHandle*。
+        guard let unwrapped = opaque.load(fromByteOffset: 0, as: UnsafeMutableRawPointer?.self) else {
+            throw IDeviceError(code: -1, subCode: 0, message: "连接服务端口 \(port) 失败：拆包后句柄为空")
+        }
+        TraceLog.step("RSD：服务流已打开（拆包 \(String(format: "%p", UInt(bitPattern: opaque))) → \(String(format: "%p", UInt(bitPattern: unwrapped)))）")
+        return unwrapped
     }
 
     public func send(_ data: Data, on stream: UnsafeMutableRawPointer) throws {

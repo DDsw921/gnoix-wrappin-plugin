@@ -212,6 +212,7 @@ public final class DTXSession {
     // MARK: 打开
 
     func open(port: UInt16) throws {
+        rxBuffer.removeAll(keepingCapacity: true)
         stream = try tunnel.openStream(port: port)
         do {
             try performHandshake()
@@ -326,6 +327,7 @@ public final class DTXSession {
 
     func close() {
         isReady = false
+        rxBuffer.removeAll(keepingCapacity: true)
         if let stream {
             tunnel.closeStream(stream)
             self.stream = nil
@@ -381,37 +383,46 @@ public final class DTXSession {
         try send(ack)
     }
 
+    /// adapter_recv 每次只调一次底层 read，内部缓冲固定 2048 字节。
+    /// 多读出来的字节留在 rxBuffer，供后续 readFrame 消费，避免丢帧边界。
+    private var rxBuffer = Data()
+
     private func recvExact(_ count: Int) throws -> Data {
+        while rxBuffer.count < count {
+            try recvMore()
+        }
+        let result = Data(rxBuffer.prefix(count))
+        rxBuffer.removeFirst(count)
+        return result
+    }
+
+    private func recvMore() throws {
         guard let stream, let recv = symbols.adapterRecv else {
             throw IDeviceError(code: -1, subCode: 0, message: "DTX：adapter_recv 不可用")
         }
-        var output = Data()
-        output.reserveCapacity(count)
-        let chunkSize = 65536
-        var chunk = [UInt8](repeating: 0, count: chunkSize)
-        while output.count < count {
-            var got: UInt = 0
-            let max = min(chunkSize, count - output.count)
-            TraceLog.step("DTX：→ adapter_recv(max=\(max), 已收 \(output.count)/\(count))")
-            let error = chunk.withUnsafeMutableBytes { raw -> UnsafeMutablePointer<IdeviceFfiErrorC>? in
-                guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
-                return recv(stream, base, &got, UInt(max))
-            }
-            TraceLog.step("DTX：← adapter_recv 返回 got=\(got)")
-            if let error {
-                throw IDeviceError(code: -1, subCode: 0,
-                                   message: "DTX 读取失败：\(ffi.sharedDescribe(error) ?? "未知")")
-            }
-            if got == 0 {
-                throw IDeviceError(code: -1, subCode: 0, message: "DTX：对端关闭了服务流")
-            }
-            chunk.withUnsafeBytes { raw in
-                if let base = raw.bindMemory(to: UInt8.self).baseAddress {
-                    output.append(base, count: Int(got))
-                }
+        // 上游实现：`let mut buf = [0; 2048]; adapter.read(&mut buf)`，
+        // 若 received_len > max_length 会直接返回 FfiBufferTooSmall 且不拷贝，
+        // 所以 max_length 必须恒为 2048，不能按剩余需求缩小。
+        let capacity = 2048
+        var chunk = [UInt8](repeating: 0, count: capacity)
+        var got: UInt = 0
+        let error = chunk.withUnsafeMutableBytes { raw -> UnsafeMutablePointer<IdeviceFfiErrorC>? in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
+            return recv(stream, base, &got, UInt(capacity))
+        }
+        if let error {
+            throw IDeviceError(code: -1, subCode: 0,
+                               message: "DTX 读取失败：\(ffi.sharedDescribe(error) ?? "未知")")
+        }
+        if got == 0 {
+            throw IDeviceError(code: -1, subCode: 0, message: "DTX：对端关闭了服务流")
+        }
+        chunk.withUnsafeBytes { raw in
+            if let base = raw.bindMemory(to: UInt8.self).baseAddress {
+                rxBuffer.append(base, count: Int(got))
             }
         }
-        return output
+        TraceLog.step("DTX：← adapter_recv got=\(got)，缓冲 \(rxBuffer.count) B")
     }
 
     private func readFrame() throws -> DTXFrame {
