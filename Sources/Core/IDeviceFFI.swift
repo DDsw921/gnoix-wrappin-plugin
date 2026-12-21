@@ -331,7 +331,8 @@ public final class IDeviceFFI {
         s.heartbeatSendPolo = sym("heartbeat_send_polo").map { unsafeBitCast($0, to: FnErrVoidHandle.self) }
         s.heartbeatClientFree = sym("heartbeat_client_free").map { unsafeBitCast($0, to: FnVoidHandle.self) }
 
-        s.adapterConnect = sym("adapter_connect").map { unsafeBitCast($0, to: FnErrAdapterConnect.self) }        s.adapterSend = sym("adapter_send").map { unsafeBitCast($0, to: FnErrSend.self) }
+        s.adapterConnect = sym("adapter_connect").map { unsafeBitCast($0, to: FnErrAdapterConnect.self) }
+        s.adapterSend = sym("adapter_send").map { unsafeBitCast($0, to: FnErrSend.self) }
         s.adapterRecv = sym("adapter_recv").map { unsafeBitCast($0, to: FnErrRecv.self) }
         s.adapterStreamClose = sym("adapter_stream_close").map { unsafeBitCast($0, to: FnErrVoidHandle.self) }
         s.adapterClose = sym("adapter_close").map { unsafeBitCast($0, to: FnErrVoidHandle.self) }
