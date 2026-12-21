@@ -91,13 +91,13 @@ GNOIX_PLUGINKIT=/path/to/GnoixPluginKit ./Build/build.sh
 
 脚本做的事：`swiftc -target arm64-apple-ios17.0 -emit-library`
 → `-Xlinker -undefined -Xlinker dynamic_lookup`（GnoixPluginKit 符号在 dlopen 时由宿主解析）
-→ 生成 `build/WrapPinLocation.framework` → ad-hoc 签名。
+→ 生成 `dist/WrapPinLocation.framework` → ad-hoc 签名。
 
 ### 第 3 步：打包
 
 ```bash
 ./Build/package.sh
-# → build/WrapPinLocation.gnoixplugin（含 manifest.json + framework）
+# → dist/WrapPinLocation.gnoixplugin（含 manifest.json + framework）
 ```
 
 ### 第 4 步：装进 Gnoix

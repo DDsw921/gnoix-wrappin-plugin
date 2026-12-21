@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>zh_CN</string>
+	<key>CFBundleDisplayName</key>
+	<string>模拟定位</string>
+	<key>CFBundleExecutable</key>
+	<string>WrapPinLocation</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.gnoix.plugin.wrappin.location</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>WrapPinLocation</string>
+	<key>CFBundlePackageType</key>
+	<string>FMWK</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>MinimumOSVersion</key>
+	<string>17.0</string>
+	<key>GnoixPluginID</key>
+	<string>wrappin.location</string>
+	<key>GnoixPluginName</key>
+	<string>模拟定位</string>
+	<key>GnoixPluginAPIVersion</key>
+	<string>1</string>
+	<key>GnoixPluginEntryClass</key>
+	<string>WrapPinLocationPlugin</string>
+	<key>NSPrincipalClass</key>
+	<string></string>
+	<key>UIDeviceFamily</key>
+	<array>
+		<integer>1</integer>
+		<integer>2</integer>
+	</array>
+</dict>
+</plist>

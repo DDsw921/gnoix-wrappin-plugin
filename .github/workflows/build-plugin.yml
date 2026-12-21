@@ -60,6 +60,7 @@ jobs:
       - name: 编译 + 打包
         run: |
           set +e
+          chmod +x tools/*.sh Build/*.sh 2>/dev/null
           ./tools/ci_build.sh > /tmp/build.log 2>&1
           RC=$?
           echo "exit=$RC" >> /tmp/build.log
@@ -72,11 +73,11 @@ jobs:
           set -u
           mkdir -p out && rm -f out/*
           if [ -f /tmp/build.log ]; then cp /tmp/build.log out/build.log; else echo "no log" > out/build.log; fi
-          if [ -f build/WrapPinLocation.gnoixplugin.zip ]; then
-            openssl base64 -A -in build/WrapPinLocation.gnoixplugin.zip -out /tmp/a.b64
+          if [ -f dist/WrapPinLocation.gnoixplugin.zip ]; then
+            openssl base64 -A -in dist/WrapPinLocation.gnoixplugin.zip -out /tmp/a.b64
             split -b 150000 /tmp/a.b64 out/part-
-            SZ=$(stat -f%z build/WrapPinLocation.gnoixplugin.zip)
-            SH=$(shasum -a 256 build/WrapPinLocation.gnoixplugin.zip | cut -d' ' -f1)
+            SZ=$(stat -f%z dist/WrapPinLocation.gnoixplugin.zip)
+            SH=$(shasum -a 256 dist/WrapPinLocation.gnoixplugin.zip | cut -d' ' -f1)
             printf 'status=OK\nsize=%s\nsha256=%s\n' "$SZ" "$SH" > out/DONE
           else
             printf 'status=FAILED\n' > out/DONE
@@ -93,5 +94,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: WrapPinLocation.gnoixplugin
-          path: build/WrapPinLocation.gnoixplugin.zip
+          path: dist/WrapPinLocation.gnoixplugin.zip
           if-no-files-found: warn

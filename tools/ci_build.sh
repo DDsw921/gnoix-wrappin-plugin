@@ -72,5 +72,5 @@ GNOIX_PLUGINKIT="$FW_DIR" "$ROOT/Build/build.sh"
 
 echo
 echo "=============================================="
-echo " 产物：$ROOT/build/WrapPinLocation.gnoixplugin.zip"
+echo " 产物：$ROOT/dist/WrapPinLocation.gnoixplugin.zip"
 echo "=============================================="
