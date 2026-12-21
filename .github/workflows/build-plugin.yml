@@ -64,7 +64,7 @@ jobs:
           ./tools/ci_build.sh > /tmp/build.log 2>&1
           RC=$?
           echo "exit=$RC" >> /tmp/build.log
-          tail -80 /tmp/build.log
+          tail -300 /tmp/build.log
           exit $RC
 
       - name: 回传产物到 artifact 分支
