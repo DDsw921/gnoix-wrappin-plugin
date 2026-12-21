@@ -262,6 +262,10 @@ public final class WrapPinViewModel: ObservableObject {
         var lines: [String] = []
         lines.append("IDevice.framework：\(IDeviceFFI.shared.isAvailable ? "已加载" : "不可用")")
         if let path = IDeviceFFI.shared.loadedPath { lines.append("路径：\(path)") }
+        if !IDeviceFFI.shared.isAvailable, !IDeviceFFI.shared.failureDetail.isEmpty {
+            lines.append("加载诊断：")
+            lines.append(IDeviceFFI.shared.failureDetail)
+        }
         lines.append("配对记录：\(pairingRecord?.summary ?? "未导入")")
 
         let probe = tunnel.probe()

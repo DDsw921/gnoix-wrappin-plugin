@@ -112,6 +112,9 @@ public final class IDeviceFFI {
     /// 宿主内 IDevice.framework 的实际路径，供诊断页展示。
     public private(set) var loadedPath: String?
 
+    /// 加载失败时的逐条诊断（每条是一个候选路径的 dlopen/dlsym 结果）。
+    public private(set) var failureDetail: String = ""
+
     private init() {}
 
     public var isAvailable: Bool {
@@ -124,27 +127,81 @@ public final class IDeviceFFI {
         lock.lock(); defer { lock.unlock() }
         if symbols != nil { return true }
 
+        var log: [String] = []
+
+        // 候选顺序：宿主内嵌位置（与宿主自己 SideFFI 的取法一致）→ @rpath → 相对路径
         for path in Self.candidatePaths {
-            guard let opened = dlopen(path, RTLD_NOW | RTLD_GLOBAL) else { continue }
-            guard let table = Self.resolve(in: opened) else {
-                dlclose(opened)
+            // 关键：必须用 RTLD_LAZY | RTLD_LOCAL。
+            // 宿主自己的 SideFFI 就是这么加载的；RTLD_NOW 会在 dlopen 阶段就要求
+            // 所有未定义符号可解析，宿主进程里很容易直接失败，而 RTLD_LAZY 只做惰性绑定。
+            guard let opened = dlopen(path, RTLD_LAZY | RTLD_LOCAL) else {
+                let err = dlerror().map { String(cString: $0) } ?? "未知错误"
+                log.append("\(path) → dlopen 失败：\(err)")
                 continue
             }
-            handle = opened
+            if let table = Self.resolve(in: opened) {
+                handle = opened
+                symbols = table
+                loadedPath = path
+                failureDetail = ""
+                return true
+            }
+            log.append("\(path) → dlopen 成功，但缺少符号：\(Self.missingSymbols(in: opened).joined(separator: ", "))")
+            dlclose(opened)
+        }
+
+        // 最后兜底：若宿主已把符号暴露到全局作用域（RTLD_GLOBAL），可直接命中
+        if let table = Self.resolve(in: UnsafeMutableRawPointer(bitPattern: -2)) {
             symbols = table
-            loadedPath = path
+            loadedPath = "<宿主已载入，经全局符号域命中>"
+            failureDetail = ""
             return true
         }
+        log.append("全局符号域（RTLD_DEFAULT）也未命中")
+
+        failureDetail = log.joined(separator: "\n")
         return false
     }
 
+    /// 只用于诊断：列出在给定句柄里取不到的必需符号。
+    private static func missingSymbols(in handle: UnsafeMutableRawPointer) -> [String] {
+        Self.requiredSymbols.filter { dlsym(handle, $0) == nil }
+    }
+
+    private static let requiredSymbols: [String] = [
+        "rp_pairing_file_generate",
+        "rp_pairing_file_from_bytes",
+        "rp_pairing_file_to_bytes",
+        "rp_pairing_file_free",
+        "tunnel_create_rppairing",
+        "adapter_free",
+        "rsd_handshake_free",
+        "remote_server_connect_rsd",
+        "remote_server_free",
+        "location_simulation_new",
+        "location_simulation_set",
+        "location_simulation_clear",
+        "location_simulation_free",
+        "idevice_tcp_provider_new",
+        "idevice_provider_free",
+        "lockdown_location_simulation_connect",
+        "lockdown_location_simulation_set",
+        "lockdown_location_simulation_clear",
+        "lockdown_location_simulation_free",
+        "idevice_error_free",
+        "idevice_data_free"
+    ]
+
     private static var candidatePaths: [String] {
         var paths: [String] = []
+        // 与宿主 Gnoix/AutoSign/Services/SideFFI.swift 完全一致的取法
+        paths.append(Bundle.main.bundleURL
+            .appendingPathComponent("Frameworks/IDevice.framework/IDevice").path)
+        paths.append("@rpath/IDevice.framework/IDevice")
         if let frameworks = Bundle.main.privateFrameworksPath {
             paths.append(frameworks + "/IDevice.framework/IDevice")
         }
         paths.append(Bundle.main.bundlePath + "/Frameworks/IDevice.framework/IDevice")
-        paths.append("IDevice.framework/IDevice")
         return paths
     }
 
@@ -205,8 +262,9 @@ public final class IDeviceFFI {
 
     fileprivate func table() throws -> IDeviceSymbols {
         if !prepare() {
+            let detail = failureDetail.isEmpty ? "未找到可加载的 IDevice.framework" : failureDetail
             throw IDeviceError(code: -1, subCode: 0,
-                               message: "宿主未提供 IDevice.framework，无法连接设备（请确认 Gnoix 版本）")
+                               message: "无法连接设备：\(detail)")
         }
         guard let symbols else {
             throw IDeviceError(code: -1, subCode: 0, message: "IDevice 符号表不可用")
