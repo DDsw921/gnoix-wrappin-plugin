@@ -112,8 +112,13 @@ public final class TunnelController {
     }
 
     public func stopBuiltInTunnel() async {
-        guard let manager = manager ?? (try? await NETunnelProviderManager.loadAllFromPreferences().first) else { return }
-        manager.connection.stopVPNTunnel()
+        // 注意：?? 的右操作数是 @autoclosure，里面不能 await，必须分开写
+        var resolved = manager
+        if resolved == nil {
+            resolved = (try? await NETunnelProviderManager.loadAllFromPreferences())?.first
+        }
+        guard let resolved else { return }
+        resolved.connection.stopVPNTunnel()
         state = .disconnected
     }
 

@@ -149,11 +149,10 @@ public enum RouteBuilder {
     public static func polylineCoordinates(_ polyline: MKPolyline) -> [SimCoordinate] {
         let count = polyline.pointCount
         guard count > 0 else { return [] }
-        var buffer = [MKMapPoint](repeating: MKMapPoint(), count: count)
-        polyline.getMapPoints(&buffer, range: NSRange(location: 0, length: count))
-        return buffer.map { point in
-            let coordinate = point.coordinate
-            return SimCoordinate(latitude: coordinate.latitude, longitude: coordinate.longitude, mode: .wgs84)
+        var buffer = [CLLocationCoordinate2D](repeating: kCLLocationCoordinate2DInvalid, count: count)
+        polyline.getCoordinates(&buffer, range: NSRange(location: 0, length: count))
+        return buffer.map { coordinate in
+            SimCoordinate(latitude: coordinate.latitude, longitude: coordinate.longitude, mode: .wgs84)
         }
     }
 }
