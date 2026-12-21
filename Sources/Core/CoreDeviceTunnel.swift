@@ -142,6 +142,38 @@ enum CoreDeviceTunnel {
     /// 整条 CoreDeviceProxy 路线的硬预算（秒）。超了就当挂死。
     static let budget: TimeInterval = 8
 
+    // MARK: 建链代次（v1.0.30）
+
+    /// v1.0.29 真机闪退的根因就在这条路上，所以引入"代次"：
+    /// 22:59:09 那次 `open` 8 秒超时、主线程已经放弃；可它的工作线程还阻塞在
+    /// `heartbeat_connect` 里，45 秒后（22:59:54）心跳自己返回 TimedOut，
+    /// **遗留线程接着往下执行 ③ tunnel_create_usb**，用一条早被放弃的 provider
+    /// 去建 CoreDeviceProxy 隧道 —— 宿主直接 abort，日志正好断在
+    /// 「③ 调 tunnel_create_usb」这一行。
+    ///
+    /// 处理：每次 `open` 递增代次；主线程超时放弃时把这个代次作废。
+    /// 工作线程在**每个阻塞 FFI 调用返回后**先看自己还是不是当前代次，
+    /// 不是就直接退出，绝不再碰后面的 `tunnel_create_usb`。
+    private static let epochLock = NSLock()
+    private static var currentEpoch = 0
+
+    private static func nextEpoch() -> Int {
+        epochLock.lock(); defer { epochLock.unlock() }
+        currentEpoch += 1
+        return currentEpoch
+    }
+
+    private static func invalidate(_ epoch: Int) {
+        epochLock.lock()
+        if currentEpoch == epoch { currentEpoch += 1 }
+        epochLock.unlock()
+    }
+
+    private static func isCurrent(_ epoch: Int) -> Bool {
+        epochLock.lock(); defer { epochLock.unlock() }
+        return currentEpoch == epoch
+    }
+
     /// 建链过程的中间产物，跨线程回传用
     private final class Outcome {
         let lock = NSLock()
@@ -170,10 +202,11 @@ enum CoreDeviceTunnel {
                      hostname: String) -> RSDTunnel? {
         let outcome = Outcome()
         let gate = DispatchSemaphore(value: 0)
+        let epoch = nextEpoch()
 
         let worker = Thread {
             run(symbols: symbols, pairing: pairing, host: host,
-                port: port, hostname: hostname, into: outcome)
+                port: port, hostname: hostname, epoch: epoch, into: outcome)
             gate.signal()
         }
         worker.name = "wrappin.coredevice"
@@ -181,6 +214,9 @@ enum CoreDeviceTunnel {
         worker.start()
 
         if gate.wait(timeout: .now() + budget) == .timedOut {
+            // 先作废代次：遗留线程下次从阻塞 FFI 返回时就知道该退出了，
+            // 不会再去调 tunnel_create_usb 把宿主带崩。
+            invalidate(epoch)
             let trail = outcome.snapshot
             var lines = ["\(Int(budget)) 秒内没建起来，判定挂死"]
             if let last = trail.last { lines.append("卡在：\(last)") }
@@ -211,8 +247,23 @@ enum CoreDeviceTunnel {
                             host: String,
                             port: UInt16,
                             hostname: String,
+                            epoch: Int,
                             into outcome: Outcome) {
         let ffi = IDeviceFFI.shared
+
+        /// 每个阻塞 FFI 返回后的统一出口检查：主线程已经放弃这次尝试了吗？
+        /// 注意这里只做「退出」，绝不 free 任何句柄 —— 强行释放会命中 Rust Drop
+        /// 里的 unwrap，反而把宿主 abort 掉。
+        func abandoned() -> Bool {
+            guard isCurrent(epoch) else {
+                outcome.note("已放弃（新一轮建链已开始），遗留线程退出")
+                TraceLog.step("CoreDevice：⏹ 已被放弃，线程退出（不再建隧道）")
+                return true
+            }
+            return false
+        }
+
+        if abandoned() { return }
 
         guard let providerNew = symbols.tcpProviderNew else {
             outcome.note("宿主未导出 idevice_tcp_provider_new")
@@ -251,6 +302,7 @@ enum CoreDeviceTunnel {
         outcome.provider = provider
         outcome.note("① provider 就绪")
         TraceLog.step("CoreDevice：① provider 就绪")
+        if abandoned() { return }
 
         // 2. Marco/Polo 保活（没有它，CoreDeviceProxy 会在 tunnel 请求上被挂断）
         if let connectHeartbeat = symbols.heartbeatConnect,
@@ -263,7 +315,11 @@ enum CoreDeviceTunnel {
                 let detail = ffi.sharedDescribe(hbError) ?? "未知"
                 outcome.note("② heartbeat 连接失败：\(detail)（继续试隧道）")
                 TraceLog.step("CoreDevice：② heartbeat 失败 \(detail)（继续试隧道）")
+                // ← v1.0.29 就是漏了这一步：心跳阻塞几十秒后才返回，
+                //   此时这次尝试早被放弃，必须就地退出。
+                if abandoned() { return }
             } else if let hbClient {
+                if abandoned() { return }
                 let made = HeartbeatKeeper(client: hbClient, getMarco: getMarco, sendPolo: sendPolo)
                 made.start()
                 outcome.keeper = made
@@ -276,6 +332,7 @@ enum CoreDeviceTunnel {
         }
 
         // 3. CoreDeviceProxy → adapter + handshake
+        if abandoned() { return }
         outcome.note("③ tunnel_create_usb")
         TraceLog.step("CoreDevice：③ 调 tunnel_create_usb")
         var adapter: UnsafeMutableRawPointer?
@@ -292,6 +349,12 @@ enum CoreDeviceTunnel {
             outcome.keeper?.stop()
             outcome.note("③ tunnel_create_usb 未返回句柄")
             TraceLog.step("CoreDevice：③ 未返回句柄")
+            return
+        }
+        // 隧道建好了但这次尝试已经被放弃：句柄就地丢弃（不 free），
+        // 也不回传给主线程，避免主线程拿着一条没人管的隧道。
+        if abandoned() {
+            outcome.keeper?.stop()
             return
         }
         TraceLog.step("CoreDevice：③ 隧道已建立")

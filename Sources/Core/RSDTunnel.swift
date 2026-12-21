@@ -105,6 +105,20 @@ public final class RSDTunnel {
         if !rpFailure.isEmpty { failures.append(rpFailure) }
 
         // —— 路线 B：CoreDeviceProxy（兜底，8 秒硬预算）——
+        // v1.0.30：进来之前先花 1 秒探一下回环的 62078 通不通。
+        // 不通就别进 —— `heartbeat_connect` 会在这条死 provider 上阻塞几十秒，
+        // 而它返回时这次尝试早被放弃，v1.0.29 的闪退正是这么来的。
+        // 顺便也省掉「等 8 秒才报错」的难受体验。
+        let probe = DeviceLink.canConnect(host: TunnelController.loopbackHost,
+                                          port: TunnelController.lockdownPort,
+                                          timeout: 1.0)
+        if !probe.ok {
+            TraceLog.step("RSD：回环 62078 不通，跳过 CoreDeviceProxy（\(probe.reason)）")
+            failures.append("CoreDeviceProxy：回环 \(TunnelController.loopbackHost):\(TunnelController.lockdownPort) 不通，未尝试（\(probe.reason)）")
+            lastFailure = failures.joined(separator: "\n\n")
+            return nil
+        }
+
         TraceLog.step("RSD：改试 CoreDeviceProxy（限时 8 秒）")
         if let core = CoreDeviceTunnel.open(symbols: symbols,
                                            pairing: pairing,
