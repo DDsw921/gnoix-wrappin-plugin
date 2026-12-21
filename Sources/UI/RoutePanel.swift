@@ -348,82 +348,101 @@ public struct RoutePanel: View {
             }
 
             if let path = vm.previewPath {
-                HStack(spacing: 10) {
-                    Text(String(format: "%.2f km", path.totalDistance / 1000))
-                    Text("·")
-                    Text(estimatedTime(path))
-                    Spacer(minLength: 0)
-                    Button {
-                        vm.saveCurrentRoute()
-                    } label: {
-                        Label("收藏", systemImage: "star")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(PressableButtonStyle(scale: 0.94, haptic: nil))
-                }
-                .font(.system(size: 12.5))
-                .foregroundStyle(.secondary)
-
-                HStack(spacing: 10) {
-                    Button {
-                        Task { await vm.buildRoutePreview() }
-                    } label: {
-                        Text("重新预览")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(.primary)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 46)
-                            .background(Color.primary.opacity(0.06),
-                                        in: RoundedRectangle(cornerRadius: 23, style: .continuous))
-                    }
-                    .buttonStyle(PressableButtonStyle(scale: 0.97, haptic: nil))
-
-                    Button {
-                        Task {
-                            await vm.startRoute()
-                            if vm.session.state.isActive { onClose() }
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "play.fill").font(.system(size: 13, weight: .semibold))
-                            Text(vm.isBuildingRoute ? "准备中…" : "开始模拟")
-                                .font(.system(size: 15, weight: .semibold))
-                        }
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 46)
-                        .background(Color.accentColor,
-                                    in: RoundedRectangle(cornerRadius: 23, style: .continuous))
-                    }
-                    .buttonStyle(PressableButtonStyle(scale: 0.97, haptic: .medium))
-                    .disabled(vm.isBuildingRoute || vm.session.state.isBusy)
-                }
+                previewMetrics(path)
+                startButtons
             } else {
-                Button {
-                    Task { await vm.buildRoutePreview() }
-                } label: {
-                    HStack(spacing: 7) {
-                        if vm.isBuildingRoute {
-                            ProgressView().scaleEffect(0.8)
-                        } else {
-                            Image(systemName: footerIcon).font(.system(size: 14, weight: .medium))
-                        }
-                        Text(vm.isBuildingRoute ? "正在规划…" : "预览路线")
-                            .font(.system(size: 15, weight: .semibold))
-                    }
-                    .foregroundStyle(canPreview ? Color.primary : Color.secondary)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 48)
-                    .background(
-                        canPreview ? Color.primary.opacity(0.09) : Color.primary.opacity(0.04),
-                        in: RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    )
-                }
-                .buttonStyle(PressableButtonStyle(scale: 0.97, haptic: nil))
-                .disabled(!canPreview || vm.isBuildingRoute)
+                previewButton
             }
         }
+    }
+
+    private func previewMetrics(_ path: RoutePath) -> some View {
+        HStack(spacing: 10) {
+            Text(String(format: "%.2f km", path.totalDistance / 1000))
+            Text("·")
+            Text(estimatedTime(path))
+            Spacer(minLength: 0)
+            Button {
+                vm.saveCurrentRoute()
+            } label: {
+                Label("收藏", systemImage: "star")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(PressableButtonStyle(scale: 0.94, haptic: nil))
+        }
+        .font(.system(size: 12.5))
+        .foregroundStyle(.secondary)
+    }
+
+    private var startButtons: some View {
+        HStack(spacing: 10) {
+            Button {
+                Task { await vm.buildRoutePreview() }
+            } label: {
+                Text("重新预览")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 46)
+                    .background(Color.primary.opacity(0.06),
+                                in: RoundedRectangle(cornerRadius: 23, style: .continuous))
+            }
+            .buttonStyle(PressableButtonStyle(scale: 0.97, haptic: nil))
+
+            Button {
+                Task {
+                    await vm.startRoute()
+                    if vm.session.state.isActive { onClose() }
+                }
+            } label: {
+                startLabel
+            }
+            .buttonStyle(PressableButtonStyle(scale: 0.97, haptic: .medium))
+            .disabled(vm.isBuildingRoute || vm.session.state.isBusy)
+        }
+    }
+
+    private var startLabel: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "play.fill")
+                .font(.system(size: 13, weight: .semibold))
+            Text(vm.isBuildingRoute ? "准备中…" : "开始模拟")
+                .font(.system(size: 15, weight: .semibold))
+        }
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity)
+        .frame(height: 46)
+        .background(Color.accentColor,
+                    in: RoundedRectangle(cornerRadius: 23, style: .continuous))
+    }
+
+    private var previewButton: some View {
+        Button {
+            Task { await vm.buildRoutePreview() }
+        } label: {
+            previewLabel
+        }
+        .buttonStyle(PressableButtonStyle(scale: 0.97, haptic: nil))
+        .disabled(!canPreview || vm.isBuildingRoute)
+    }
+
+    private var previewLabel: some View {
+        HStack(spacing: 7) {
+            if vm.isBuildingRoute {
+                ProgressView().scaleEffect(0.8)
+            } else {
+                Image(systemName: footerIcon)
+                    .font(.system(size: 14, weight: .medium))
+            }
+            Text(vm.isBuildingRoute ? "正在规划…" : "预览路线")
+                .font(.system(size: 15, weight: .semibold))
+        }
+        .foregroundStyle(canPreview ? Color.primary : Color.secondary)
+        .frame(maxWidth: .infinity)
+        .frame(height: 48)
+        .background(canPreview ? Color.primary.opacity(0.09) : Color.primary.opacity(0.04),
+                    in: RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 
     private var canPreview: Bool {
