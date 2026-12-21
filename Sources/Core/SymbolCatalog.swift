@@ -72,11 +72,17 @@ public enum SymbolCatalog {
             "service_send",
         ],
         "socket": [
+            "adapter_close",
+            "adapter_connect",
+            "adapter_recv",
+            "adapter_send",
+            "adapter_stream_close",
             "idevice_connect",
             "idevice_disconnect",
             "idevice_get_handle",
             "idevice_get_udid",
             "idevice_new",
+            "idevice_new_tcp_socket",
         ],
         "remote_server": [
             "remote_server_connect_rsd",

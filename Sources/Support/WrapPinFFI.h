@@ -43,4 +43,10 @@ typedef struct WPCRsdService {
     int64_t service_version;
 } WPCRsdService;
 
+/// 与 idevice.h 的 CRsdServiceArray 完全一致。
+typedef struct WPCRsdServiceArray {
+    WPCRsdService *services;
+    size_t count;
+} WPCRsdServiceArray;
+
 #endif

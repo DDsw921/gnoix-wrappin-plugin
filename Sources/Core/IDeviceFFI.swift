@@ -77,6 +77,7 @@ typealias FnErrProviderNew = @convention(c) (
 
 typealias FnErrServiceAvailable = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafeMutablePointer<Bool>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
 typealias FnErrServiceInfo = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafeMutablePointer<UnsafeMutablePointer<WPCRsdService>?>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
+typealias FnErrServiceArray = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutablePointer<UnsafeMutablePointer<WPCRsdServiceArray>?>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
 typealias FnErrGetValue = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafeMutablePointer<UnsafeMutableRawPointer?>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
 typealias FnErrStartService = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafeMutablePointer<UInt16>?, UnsafeMutablePointer<Bool>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
 
@@ -104,6 +105,8 @@ struct IDeviceSymbols {
     // RSD 服务查询
     var rsdServiceAvailable: FnErrServiceAvailable?
     var rsdGetServiceInfo: FnErrServiceInfo?
+    var rsdGetServices: FnErrServiceArray?
+    var rsdFreeServices: FnVoidHandle?
 
     // DVT（iOS 17+）
     var remoteServerConnectRSD: FnErrHandleHandle?
@@ -295,6 +298,8 @@ public final class IDeviceFFI {
 
         s.rsdServiceAvailable = sym("rsd_service_available").map { unsafeBitCast($0, to: FnErrServiceAvailable.self) }
         s.rsdGetServiceInfo = sym("rsd_get_service_info").map { unsafeBitCast($0, to: FnErrServiceInfo.self) }
+        s.rsdGetServices = sym("rsd_get_services").map { unsafeBitCast($0, to: FnErrServiceArray.self) }
+        s.rsdFreeServices = sym("rsd_free_services").map { unsafeBitCast($0, to: FnVoidHandle.self) }
 
         s.remoteServerConnectRSD = sym("remote_server_connect_rsd").map { unsafeBitCast($0, to: FnErrHandleHandle.self) }
         s.remoteServerFree = sym("remote_server_free").map { unsafeBitCast($0, to: FnVoidHandle.self) }

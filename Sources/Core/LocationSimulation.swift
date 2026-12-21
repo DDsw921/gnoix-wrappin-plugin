@@ -100,24 +100,6 @@ public final class SelfMadeLocationSimulation: DeviceLink {
         readDeviceInfo()
         TraceLog.step("② 设备信息：\(productVersion ?? "未知") / \(deviceName ?? "未知")")
 
-        // 2.6 尝试建立 lockdown 会话（iOS 上多数服务要先 StartSession 才让 StartService）
-        if let startSession = symbols.lockdowndStartSession {
-            TraceLog.step("②b 调 lockdownd_start_session")
-            do {
-                let sessionPairing = try ffi.pairingHandle(from: pairing)
-                let sessionError = startSession(lockClient, sessionPairing)
-                if let sessionError {
-                    TraceLog.step("②b start_session 报错：\(ffi.sharedDescribe(sessionError) ?? "?")")
-                } else {
-                    TraceLog.step("②b start_session 成功")
-                }
-            } catch {
-                TraceLog.step("②b start_session 跳过：\(error.localizedDescription)")
-            }
-        } else {
-            TraceLog.step("②b 宿主未导出 lockdownd_start_session，跳过")
-        }
-
         // 3. 启动 com.apple.dt.simulatelocation
         var svcPort: UInt16 = 0
         var ssl = false
@@ -127,16 +109,26 @@ public final class SelfMadeLocationSimulation: DeviceLink {
         if let serviceError {
             let detail = ffi.sharedDescribe(serviceError) ?? "未知错误"
             TraceLog.step("③ start_service 报错：\(detail)")
-            throw IDeviceError(code: -1, subCode: 0,
-                               message: "启动定位模拟服务失败（设备 \(productVersion ?? "未知 iOS")）：\(detail)")
+            // lockdown 这条路大概率走不通（RPPairing 配对文件不是经典 lockdown 协议），
+            // 顺手探一次 RSD，把设备实际暴露的服务打出来，下一步才知道往哪走。
+            let probe = RSDProbe.run(pairing: pairing, host: host, port: port, hostname: hostname)
+            var message = "启动定位模拟服务失败（设备 \(productVersion ?? "未知 iOS")）：\(detail)"
+            if !probe.lines.isEmpty {
+                message += "\n" + probe.lines.joined(separator: "\n")
+            }
+            throw IDeviceError(code: -1, subCode: 0, message: message)
         }
         if ssl {
             throw IDeviceError(code: -1, subCode: 0,
                                message: "定位模拟服务要求 SSL 加密，当前实现未支持")
         }
         guard svcPort != 0 else {
-            throw IDeviceError(code: -1, subCode: 0,
-                               message: "定位模拟服务未返回端口（设备 \(productVersion ?? "未知 iOS")，该版本可能已移除 com.apple.dt.simulatelocation）")
+            let probe = RSDProbe.run(pairing: pairing, host: host, port: port, hostname: hostname)
+            var message = "定位模拟服务未返回端口（设备 \(productVersion ?? "未知 iOS")，该版本可能已移除 com.apple.dt.simulatelocation）"
+            if !probe.lines.isEmpty {
+                message += "\n" + probe.lines.joined(separator: "\n")
+            }
+            throw IDeviceError(code: -1, subCode: 0, message: message)
         }
         servicePort = svcPort
 
