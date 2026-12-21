@@ -80,7 +80,7 @@ public final class GeocodingService {
                 logger.log("[WrapPin] Geoapify 搜索失败，回退 Apple：\(error.localizedDescription)", level: .warn, tag: "search")
             }
         }
-        return try await appleSearch(text: text, mode: mode)
+        return try await appleSearch(text: text, mode)
     }
 
     private func geoapifySearch(text: String, scope: SearchScope, mode: CoordinateMode, key: String) async throws -> [Place] {
