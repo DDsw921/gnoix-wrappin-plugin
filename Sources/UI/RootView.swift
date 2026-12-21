@@ -461,13 +461,20 @@ public struct RootView: View {
                     if shouldShowMapCompass {
                         compassButton
                     }
-                    mapControl("回到我的位置", symbol: "location.fill", tint: .blue) {
-                        vm.recenterOnUserLocation()
+                    if shouldShowRealLocation {
+                        mapControl("回到我的位置", symbol: "location.fill", tint: .blue) {
+                            vm.recenterOnUserLocation()
+                        }
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.85).combined(with: .opacity))
                     }
                 }
                 .animation(
                     reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82),
                     value: isPreciselyPicking
+                )
+                .animation(
+                    reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82),
+                    value: shouldShowRealLocation
                 )
             }
             .padding(.trailing, 16)
@@ -503,6 +510,19 @@ public struct RootView: View {
         }
         .wrapPinGlassButtonStyle()
         .accessibilityLabel("回到正北")
+    }
+
+    /// 对齐 WrapPin 的 `shouldShowRealLocation`：已经在模拟（定点 / 路线 / 暂停）
+    /// 或者正在恢复真实位置时，不显示「回到我的位置」——
+    /// 这时候屏幕上的绿点才是用户关心的目标，这颗按钮只会把人从模拟点带走。
+    /// 一旦「停止并恢复」，状态回到 idle / failed，按钮自动回来。
+    private var shouldShowRealLocation: Bool {
+        switch vm.session.state {
+        case .fixed, .route, .paused, .restoring:
+            return false
+        case .idle, .preparing, .failed:
+            return true
+        }
     }
 
     private var shouldShowMapCompass: Bool {
