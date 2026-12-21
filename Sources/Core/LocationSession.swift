@@ -196,31 +196,53 @@ public final class LocationSession: ObservableObject {
     }
 
     /// 停止并恢复真实位置。等价于 WrapPin 的 Stop & Restore。
+    ///
+    /// v1.0.33：以前 `link.clearLocation()` 直接在主线程上 await —— 而它是阻塞调用
+    /// （DTX 停止帧要等设备回包）。设备不回，主线程就冻在 `.restoring` 这一屏，
+    /// 界面永远显示「正在恢复真实位置…」。现在整段丢到后台线程，
+    /// 主线程只 await 结果，且链路层自带超时，状态一定会落到 idle / failed。
     public func stopAndRestore() async {
         if case .idle = state, link == nil { return }
         state = .restoring
         stopTicker()
         keepAlive.stop()
 
-        do {
-            if let link {
-                try link.clearLocation()
-                link.disconnect()
-            }
-            self.link = nil
-            isLinkConnected = false
-            current = nil
-            lastSent = nil
-            routePath = nil
-            travelled = 0
-            routeProgress = 0
-            remainingMeters = 0
-            eta = nil
+        let closing = link
+        link = nil
+        isLinkConnected = false
+        let failure = await Self.closeInBackground(closing)
+
+        current = nil
+        lastSent = nil
+        routePath = nil
+        travelled = 0
+        routeProgress = 0
+        remainingMeters = 0
+        eta = nil
+
+        if let failure {
+            // 恢复失败时保留错误，让用户能重试而不是静默认为已恢复
+            fail("恢复真实位置失败：\(failure)")
+        } else {
             state = .idle
             logger.log("[WrapPin] 已请求恢复真实位置", level: .info, tag: "session")
-        } catch {
-            // 恢复失败时保留错误，让用户能重试而不是静默认为已恢复
-            fail("恢复真实位置失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// 清位置 + 断链都跑在后台线程：两个都是阻塞调用，不能占着主线程。
+    private static func closeInBackground(_ link: DeviceLink?) async -> String? {
+        guard let link else { return nil }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                var failure: String?
+                do {
+                    try link.clearLocation()
+                } catch {
+                    failure = error.localizedDescription
+                }
+                link.disconnect()
+                continuation.resume(returning: failure)
+            }
         }
     }
 

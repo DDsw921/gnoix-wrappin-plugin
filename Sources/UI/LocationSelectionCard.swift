@@ -226,8 +226,8 @@ struct LocationSelectionCard: View {
 
             Text(
                 coordinateMode == .gcj02
-                    ? "国内地图选点请用 GCJ-02；如果位置有偏差，切到 WGS84 原样试试。"
-                    : "海外坐标或 GPX 请用 WGS84；如果位置有偏差，切到 GCJ-02 校正试试。"
+                    ? "国内地图选点用 GCJ-02：写入设备前反算成 WGS84。切换只改显示基准，模拟位置不会偏。"
+                    : "WGS84 原样：坐标按 WGS84 直接写入设备。切换只改显示基准，模拟位置不会偏。"
             )
             .font(.caption)
             .foregroundStyle(.secondary)

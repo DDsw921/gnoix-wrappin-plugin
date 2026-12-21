@@ -231,7 +231,9 @@ public final class WrapPinViewModel: ObservableObject {
     }
 
     public func pickOnMap(_ coordinate: CLLocationCoordinate2D) {
-        let sim = SimCoordinate(latitude: coordinate.latitude, longitude: coordinate.longitude, mode: coordinateMode)
+        let sim = SimCoordinate(latitude: coordinate.latitude,
+                                longitude: coordinate.longitude,
+                                mode: recommendedMode(for: coordinate))
         let place = Place(name: "地图选点", detail: sim.formatted(5), coordinate: sim)
         selectedPlace = place
         Task {
@@ -240,15 +242,49 @@ public final class WrapPinViewModel: ObservableObject {
         }
     }
 
-    /// 切换「模拟坐标方式」只改解释基准，不动经纬度数值。
-    /// 国内 MapKit / 搜索结果是 GCJ-02，写入设备前换算成 WGS84；
-    /// GPX 或海外坐标选 WGS84 原样直接写入。
+    /// 坐标基准跟着「来源」走，对齐 WrapPin 的 `FixedCoordinateMode.recommended(for:)`：
+    /// 国内 MapKit / 搜索结果是 GCJ-02，海外是 WGS84。
+    ///
+    /// 以前这里用的是全局记住的 `coordinateMode` —— 用户只要试过一次「WGS84 原样」，
+    /// 之后每次国内地图选点都会被当成 WGS84 原样写进设备，整整偏 ~500 米。
+    private func recommendedMode(for coordinate: CLLocationCoordinate2D) -> CoordinateMode {
+        CoordinateConverter.outOfChina(latitude: coordinate.latitude,
+                                       longitude: coordinate.longitude) ? .wgs84 : .gcj02
+    }
+
+    /// 切换「模拟坐标方式」：**只换显示基准，物理点不变**。
+    ///
+    /// v1.0.33：以前这里只改 `mode` 标记、数值不动 —— 于是「国内地图选点（GCJ-02）」
+    /// 切到「WGS84 原样」后，那串 GCJ 数字被当成 WGS84 原样写进设备，
+    /// 模拟位置整整偏 ~500 米（和 GCJ-02 校正 对不上）。
+    /// 现在切基准时把数值一起换算：GCJ-02 校正 ↔ WGS84 原样 指向同一个点，
+    /// 设备端看到的模拟位置永远和你点的那个点重合。
     public func applyCoordinateMode(_ mode: CoordinateMode) {
         coordinateMode = mode
         preferences.set(mode.rawValue, forKey: "wrappin.coordinateMode.v2")
-        guard var place = selectedPlace else { return }
-        place.coordinate.mode = mode
+        guard var place = selectedPlace, place.coordinate.mode != mode else { return }
+
+        var latitude = place.coordinate.latitude
+        var longitude = place.coordinate.longitude
+        switch (place.coordinate.mode, mode) {
+        case (.gcj02, .wgs84):
+            let wgs = CoordinateConverter.gcj02ToWGS84(latitude: latitude, longitude: longitude)
+            latitude = wgs.latitude
+            longitude = wgs.longitude
+        case (.wgs84, .gcj02):
+            let gcj = CoordinateConverter.wgs84ToGCJ02(latitude: latitude, longitude: longitude)
+            latitude = gcj.latitude
+            longitude = gcj.longitude
+        default:
+            break
+        }
+        place.coordinate = SimCoordinate(latitude: latitude, longitude: longitude, mode: mode)
         selectedPlace = place
+
+        // 已经在模拟：立刻把换算后的坐标推给设备，别等用户再点一次
+        if session.state.isActive {
+            moveActiveSessionToSelection()
+        }
     }
 
     public func clearSelection() {
@@ -415,7 +451,9 @@ public final class WrapPinViewModel: ObservableObject {
 
     /// 路线模式下直接在地图上取点：先按坐标占位，再异步反查地名替换掉。
     public func addRoutePoint(at coordinate: CLLocationCoordinate2D) {
-        let sim = SimCoordinate(latitude: coordinate.latitude, longitude: coordinate.longitude, mode: coordinateMode)
+        let sim = SimCoordinate(latitude: coordinate.latitude,
+                                longitude: coordinate.longitude,
+                                mode: recommendedMode(for: coordinate))
         let point = RoutePoint(place: Place(name: "地图点 \(routePoints.count + 1)",
                                            detail: sim.formatted(5),
                                            coordinate: sim))

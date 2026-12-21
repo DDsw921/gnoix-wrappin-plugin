@@ -408,15 +408,40 @@ public final class RSDLocationLink: DeviceLink {
 
     // MARK: 串行化
 
-    private func perform<T>(_ body: @escaping () throws -> T) -> Result<T, Error> {
-        var output: Result<T, Error> = .failure(IDeviceError(code: -1, subCode: 0, message: "RSD 链路未就绪"))
+    /// 串行队列结果盒：超时后队列里的那次执行可能还会写回结果，
+    /// 所以不能把 `Result` 存在函数栈上（返回后写入会 use-after-free）。
+    private final class ResultBox<T> {
+        private let lock = NSLock()
+        private var value: Result<T, Error>?
+
+        func set(_ result: Result<T, Error>) {
+            lock.lock(); value = result; lock.unlock()
+        }
+
+        func get() -> Result<T, Error>? {
+            lock.lock(); defer { lock.unlock() }
+            return value
+        }
+    }
+
+    /// v1.0.33：`sem.wait()` 以前没有超时，设备不回帧时会把**调用线程**永久挂住。
+    /// `clearLocation()` 是在主线程上被 await 的，一旦 DTX 停止帧没回应，
+    /// 主线程就冻在「正在恢复真实位置」那一屏再也回不来。
+    /// 现在统一带上限：超时直接返回失败，主线程一定能往下走。
+    private func perform<T>(_ timeout: TimeInterval = 40,
+                            _ body: @escaping () throws -> T) -> Result<T, Error> {
+        let box = ResultBox<T>()
         let sem = DispatchSemaphore(value: 0)
         queue.async {
-            output = Result { try body() }
+            box.set(Result { try body() })
             sem.signal()
         }
-        sem.wait()
-        return output
+        guard sem.wait(timeout: .now() + timeout) == .success else {
+            return .failure(IDeviceError(code: -1,
+                                         subCode: 0,
+                                         message: "设备 \(Int(timeout)) 秒内没有响应，已放弃等待"))
+        }
+        return box.get() ?? .failure(IDeviceError(code: -1, subCode: 0, message: "RSD 链路未就绪"))
     }
 
     // MARK: 连接
@@ -476,7 +501,7 @@ public final class RSDLocationLink: DeviceLink {
     }
 
     public func setLocation(latitude: Double, longitude: Double) throws {
-        try perform {
+        try perform(8) {
             if let dtx = self.dtx {
                 try dtx.setLocation(latitude: latitude, longitude: longitude)
             } else {
@@ -489,7 +514,8 @@ public final class RSDLocationLink: DeviceLink {
     public func clearLocation() throws {
         // 没连上时静默返回：用户只是想恢复真实位置，不该报错
         guard isConnected else { return }
-        try perform {
+        // 5 秒够 DTX 停止帧来回；再久就是设备没响应，不能继续卡着主线程
+        try perform(5) {
             if let dtx = self.dtx {
                 try dtx.stop()
             } else {
@@ -508,7 +534,9 @@ public final class RSDLocationLink: DeviceLink {
     // MARK: 断开
 
     public func disconnect() {
-        _ = perform { self.disconnectOnQueue() }
+        // 收尾只是本地句柄销毁；队列若已经卡死（等设备回帧），
+        // 3 秒拿不到锁就不再等，交给进程回收
+        _ = perform(3) { self.disconnectOnQueue() }
     }
 
     private func disconnectOnQueue() {
