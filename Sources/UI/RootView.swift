@@ -2,18 +2,26 @@
 //  RootView.swift
 //  WrapPinLocation
 //
-//  主界面：地图 + 顶部常驻搜索 + 选中后才出现的底部区域内容框。
-//  交互：搜索/点图选点 → 底部浮出「区域内容框」→ 定点模拟 或 加入路线 → 开始/停止。
-//  未选中位置时不出现任何模拟按钮，界面保持干净。
+//  主界面：对齐 WrapPin 1.0.29 的布局。
+//    第 1 行  搜索胶囊 + 「国内 / 海外」胶囊
+//    第 2 行  「● 已就绪 ›」状态胶囊 + 配对 / 收藏 / 设置 三个圆按钮
+//    地图     系统蓝点（真实位置）+ 选中点红针 + 模拟位置圆点
+//    右侧     回到当前位置 / 回到选中点 两个圆按钮
+//    底部     未选中 → 提示卡；选中 → 区域内容框（含开始模拟、预览步行/驾车）
+//
+//  进入页面会默认定位一次，把地图落到自己当前位置。
 //
 
 import SwiftUI
 import MapKit
+import UIKit
 
 public struct RootView: View {
 
     @ObservedObject var vm: WrapPinViewModel
+
     @State private var showSearchResults = false
+    @State private var didCopyCoordinate = false
 
     public init(vm: WrapPinViewModel) {
         self.vm = vm
@@ -23,64 +31,24 @@ public struct RootView: View {
         NavigationStack {
             ZStack {
                 mapLayer
-                VStack(spacing: 8) {
-                    searchBar
-                    if showSearchResults, !vm.results.isEmpty {
-                        resultsCard
-                    }
-                    Spacer(minLength: 0)
-                    if showsBottomPanel {
-                        bottomPanel
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.top, 6)
-                .padding(.bottom, 8)
-                .animation(.easeInOut(duration: 0.2), value: showsBottomPanel)
+                controlsOverlay
             }
-            .navigationTitle("模拟定位")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        vm.showPairingSheet = true
-                    } label: {
-                        Label(vm.pairingRecord == nil ? "配对" : "已配对", systemImage: vm.pairingRecord == nil ? "link.badge.plus" : "link.circle.fill")
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button("收藏地点与历史", systemImage: "star") { vm.showSavedPlaces = true }
-                        Button("路线编辑", systemImage: "point.topleft.down.to.point.bottomright.curvepath") { vm.showRoutePanel = true }
-                        Divider()
-                        Button("连接检查", systemImage: "waveform.path.ecg") {
-                            Task { await vm.runConnectionCheck() }
+            .toolbar(.hidden, for: .navigationBar)
+            .sheet(isPresented: $vm.showPairingSheet) { PairingSheet(vm: vm) }
+            .sheet(isPresented: $vm.showRoutePanel) { RoutePanel(vm: vm) }
+            .sheet(isPresented: $vm.showSavedPlaces) { SavedPlacesSheet(vm: vm) }
+            .sheet(isPresented: $vm.showSettings) {
+                NavigationStack {
+                    SettingsScreen(vm: vm)
+                        .toolbar {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button("完成") { vm.showSettings = false }
+                            }
                         }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
                 }
             }
-            .sheet(isPresented: $vm.showPairingSheet) {
-                PairingSheet(vm: vm)
-            }
-            .sheet(isPresented: $vm.showRoutePanel) {
-                RoutePanel(vm: vm)
-            }
-            .sheet(isPresented: $vm.showSavedPlaces) {
-                SavedPlacesSheet(vm: vm)
-            }
+            .sheet(isPresented: $vm.showStatusSheet) { statusSheet }
         }
-    }
-
-    /// 只有选中了位置、或会话已经跑起来/刚失败时才露出底部面板。
-    /// 没选点之前界面保持干净——不出现「模拟」按钮。
-    private var showsBottomPanel: Bool {
-        if vm.selectedPlace != nil { return true }
-        if vm.session.state.isActive { return true }
-        if case .failed = vm.session.state { return true }
-        return false
     }
 
     // MARK: 地图
@@ -88,10 +56,13 @@ public struct RootView: View {
     private var mapLayer: some View {
         MapReader { proxy in
             Map(position: $vm.camera) {
+                UserAnnotation()
+
                 if let path = vm.previewPath {
                     MapPolyline(coordinates: path.simplified().map { $0.clCoordinate })
                         .stroke(Color.accentColor.opacity(0.85), lineWidth: 5)
                 }
+
                 ForEach(Array(vm.routePoints.enumerated()), id: \.element.id) { index, point in
                     Annotation("\(index + 1)", coordinate: point.place.coordinate.clCoordinate) {
                         Text("\(index + 1)")
@@ -101,13 +72,16 @@ public struct RootView: View {
                             .background(Color.orange, in: Circle())
                     }
                 }
+
                 if let selected = vm.selectedPlace {
                     Annotation(selected.displayTitle, coordinate: selected.coordinate.clCoordinate) {
                         Image(systemName: "mappin.circle.fill")
-                            .font(.title)
+                            .font(.system(size: 30))
                             .foregroundStyle(.red)
+                            .background(Circle().fill(.white).padding(3))
                     }
                 }
+
                 if let current = vm.session.current {
                     Annotation("模拟位置", coordinate: current.clCoordinate) {
                         ZStack {
@@ -118,55 +92,117 @@ public struct RootView: View {
                     }
                 }
             }
-            .mapControls {
-                MapCompass()
-                MapScaleView()
-                MapUserLocationButton()
-            }
             .mapStyle(vm.mapStyle)
             .onTapGesture { location in
                 guard let coordinate = proxy.convert(location, from: .local) else { return }
                 showSearchResults = false
                 vm.pickOnMap(coordinate)
             }
-            .ignoresSafeArea(edges: .bottom)
+            .ignoresSafeArea()
         }
     }
 
-    // MARK: 顶部搜索
+    // MARK: 浮层
 
-    private var searchBar: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("搜索地点 / 粘贴坐标", text: $vm.searchText)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .onSubmit {
-                    showSearchResults = true
-                    Task { await vm.runSearch() }
-                }
-            if vm.isSearching {
-                ProgressView().scaleEffect(0.8)
-            } else if !vm.searchText.isEmpty {
-                Button {
-                    vm.searchText = ""
-                    vm.results = []
-                    showSearchResults = false
-                } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+    private var controlsOverlay: some View {
+        VStack(spacing: 8) {
+            topSearchRow
+
+            if showSearchResults, !vm.results.isEmpty {
+                resultsCard
+            }
+
+            topActionRow
+
+            Spacer(minLength: 0)
+
+            HStack {
+                Spacer()
+                VStack(spacing: 10) {
+                    circleButton("location.viewfinder", filled: false) {
+                        vm.recenterOnUserLocation()
+                    }
+                    circleButton("location.north.fill", filled: true) {
+                        vm.recenterOnSelection()
+                    }
                 }
             }
-            Picker("范围", selection: $vm.scope) {
-                ForEach(SearchScope.allCases) { scope in
-                    Text(scope.title).tag(scope)
-                }
+            .padding(.trailing, 2)
+
+            if let place = vm.selectedPlace {
+                selectionSheet(place)
+            } else {
+                hintCard
             }
-            .pickerStyle(.segmented)
-            .frame(width: 88)
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(.ultraThinMaterial, in: Capsule())
+        .padding(.top, 4)
+        .padding(.bottom, 10)
+        .animation(.easeInOut(duration: 0.22), value: vm.selectedPlace?.id)
+    }
+
+    // MARK: 第 1 行：搜索
+
+    private var topSearchRow: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.secondary)
+                TextField("搜索地点或输入坐标", text: $vm.searchText)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.system(size: 15))
+                    .onSubmit {
+                        showSearchResults = true
+                        Task { await vm.runSearch() }
+                    }
+                if vm.isSearching {
+                    ProgressView().scaleEffect(0.7)
+                } else if !vm.searchText.isEmpty {
+                    Button {
+                        vm.searchText = ""
+                        vm.results = []
+                        showSearchResults = false
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 44)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().stroke(Color.primary.opacity(0.06), lineWidth: 0.5))
+
+            scopeButton
+        }
+    }
+
+    private var scopeButton: some View {
+        Menu {
+            ForEach(SearchScope.allCases) { scope in
+                Button {
+                    vm.scope = scope
+                    vm.persistPreferences()
+                } label: {
+                    if vm.scope == scope {
+                        Label(scope.title, systemImage: "checkmark")
+                    } else {
+                        Text(scope.title)
+                    }
+                }
+            }
+        } label: {
+            Text(vm.scope.title)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 15)
+                .frame(height: 44)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().stroke(Color.primary.opacity(0.06), lineWidth: 0.5))
+        }
     }
 
     private var resultsCard: some View {
@@ -188,112 +224,262 @@ public struct RootView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, 8)
                     }
+                    .buttonStyle(.plain)
                     Divider()
                 }
             }
             .padding(.horizontal, 12)
         }
         .frame(maxHeight: 220)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
-    // MARK: 底部区域内容框（选中位置后才出现）
+    // MARK: 第 2 行：状态 + 圆按钮
 
-    private var bottomPanel: some View {
-        VStack(spacing: 10) {
-            if let place = vm.selectedPlace {
-                selectionCard(place)
-            }
-            if vm.session.state.isActive || vm.session.lastError != nil {
-                statusCard
-            }
-            actionRow
-        }
-        .padding(12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    private func selectionCard(_ place: Place) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "mappin.circle.fill")
-                .font(.title3)
-                .foregroundStyle(.red)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(place.displayTitle)
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
-                if !place.detail.isEmpty {
-                    Text(place.detail)
-                        .font(.caption)
+    private var topActionRow: some View {
+        HStack(spacing: 8) {
+            Button {
+                vm.showStatusSheet = true
+                Task { await vm.runConnectionCheck() }
+            } label: {
+                HStack(spacing: 6) {
+                    Circle().fill(statusColor).frame(width: 8, height: 8)
+                    Text(statusText).font(.system(size: 13.5, weight: .medium))
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
                 }
-                Text(place.coordinate.formatted(5))
-                    .font(.caption2)
+                .padding(.horizontal, 13)
+                .frame(height: 38)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().stroke(Color.primary.opacity(0.06), lineWidth: 0.5))
+            }
+            .buttonStyle(.plain)
+
+            Spacer(minLength: 0)
+
+            circleButton("link", filled: vm.pairingRecord != nil) { vm.showPairingSheet = true }
+            circleButton("tray.full", filled: false) { vm.showSavedPlaces = true }
+            circleButton("gearshape", filled: false) { vm.showSettings = true }
+        }
+    }
+
+    private func circleButton(_ icon: String, filled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(filled ? Color.white : Color.primary)
+                .frame(width: 40, height: 40)
+                .background {
+                    if filled {
+                        Circle().fill(Color.accentColor)
+                    } else {
+                        Circle().fill(.regularMaterial)
+                            .overlay(Circle().stroke(Color.primary.opacity(0.06), lineWidth: 0.5))
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: 底部：提示 / 区域内容框
+
+    private var hintCard: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "hand.tap.fill")
+                .font(.system(size: 17))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 36, height: 36)
+                .background(Color.accentColor.opacity(0.12), in: Circle())
+            VStack(alignment: .leading, spacing: 2) {
+                Text("选择位置").font(.system(size: 15, weight: .medium))
+                Text("搜索地点，或轻点地图选取位置。")
+                    .font(.system(size: 13))
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
+        }
+        .padding(12)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func selectionSheet(_ place: Place) -> some View {
+        VStack(spacing: 12) {
+            Capsule()
+                .fill(Color.secondary.opacity(0.28))
+                .frame(width: 36, height: 5)
+
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "mappin.circle.fill")
+                    .font(.system(size: 22))
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(place.displayTitle)
+                        .font(.system(size: 16, weight: .semibold))
+                        .lineLimit(2)
+                    if !place.detail.isEmpty {
+                        Text(place.detail)
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Button {
+                        UIPasteboard.general.string = place.coordinate.formatted(6)
+                        didCopyCoordinate = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                            didCopyCoordinate = false
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: didCopyCoordinate ? "checkmark" : "doc.on.doc")
+                            Text(didCopyCoordinate ? "已复制" : "复制坐标")
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 3)
+                }
+                Spacer(minLength: 0)
+                VStack(spacing: 12) {
+                    Button { vm.addFavourite(place) } label: {
+                        Image(systemName: "heart")
+                            .font(.system(size: 16))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    Button { vm.clearSelection() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("模拟坐标方式")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Picker("模拟坐标方式", selection: Binding(
+                    get: { vm.coordinateMode },
+                    set: { vm.applyCoordinateMode($0) }
+                )) {
+                    Text("GCJ-02 校正").tag(CoordinateMode.gcj02)
+                    Text("WGS84 原样").tag(CoordinateMode.wgs84)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                Text("中国大陆可先试 GCJ-02；位置有偏差就切换 WGS84。")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
             Button {
-                vm.selectedPlace = nil
+                Task {
+                    if vm.session.state.isActive {
+                        await vm.stopAndRestore()
+                    } else {
+                        await vm.startFixedAtSelection()
+                    }
+                }
             } label: {
-                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                HStack(spacing: 7) {
+                    if vm.session.state.isBusy {
+                        ProgressView().tint(.white)
+                    } else {
+                        Image(systemName: vm.session.state.isActive ? "stop.fill" : "location.north.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+                    Text(primaryActionTitle).font(.system(size: 16, weight: .semibold))
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 50)
+                .foregroundStyle(.white)
+                .background(
+                    vm.session.state.isActive ? Color.red : Color.accentColor,
+                    in: RoundedRectangle(cornerRadius: 25, style: .continuous)
+                )
             }
             .buttonStyle(.plain)
-        }
-    }
+            .disabled(vm.session.state.isBusy)
 
-    private var statusCard: some View {
-        HStack(spacing: 10) {
-            Circle()
-                .fill(statusColor)
-                .frame(width: 10, height: 10)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(vm.session.state.label).font(.footnote.weight(.medium))
-                if let current = vm.session.current {
-                    Text(current.formatted(5)).font(.caption2).foregroundStyle(.secondary)
-                }
-                if vm.session.hasRoute {
-                    Text("剩余 \(Int(vm.session.remainingMeters)) m · 预计 \(etaText)")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                if let error = vm.session.lastError {
-                    Text(error).font(.caption2).foregroundStyle(.red).lineLimit(3)
-                }
+            HStack(spacing: 10) {
+                previewButton("预览步行", icon: "figure.walk", kind: .walking)
+                previewButton("预览驾车", icon: "car.fill", kind: .driving)
             }
-            Spacer()
-        }
-    }
 
-    private var actionRow: some View {
-        HStack(spacing: 10) {
-            Button {
-                Task { await vm.startFixedAtSelection() }
-            } label: {
-                Label("定点模拟", systemImage: "mappin.and.ellipse")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(vm.selectedPlace == nil || vm.session.state.isBusy)
-
-            if vm.session.state.isActive {
-                Button(role: .destructive) {
-                    Task { await vm.stopAndRestore() }
-                } label: {
-                    Label("停止并恢复", systemImage: "stop.circle")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
+            if let error = vm.session.lastError {
+                Text(error)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
             } else {
-                Button {
-                    vm.showRoutePanel = true
-                } label: {
-                    Label("路线", systemImage: "figure.walk.motion")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
+                Text("准备好后即可开始。停止后会恢复这台 iPhone 的真实位置。")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
             }
         }
+        .padding(14)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+    }
+
+    private func previewButton(_ title: String, icon: String, kind: RouteKind) -> some View {
+        Button {
+            vm.previewRoute(kind)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: icon).font(.system(size: 14))
+                Text(title).font(.system(size: 14, weight: .medium))
+            }
+            .foregroundStyle(.primary)
+            .frame(maxWidth: .infinity)
+            .frame(height: 44)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: 连接状态
+
+    private var statusSheet: some View {
+        NavigationStack {
+            ScrollView {
+                Text(vm.diagnostics.isEmpty ? "正在检查…" : vm.diagnostics)
+                    .font(.system(size: 12, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
+            }
+            .navigationTitle("连接状态")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { vm.showStatusSheet = false }
+                }
+            }
+        }
+    }
+
+    // MARK: 计算属性
+
+    private var statusText: String {
+        switch vm.session.state {
+        case .idle: return "已就绪"
+        default: return vm.session.state.label
+        }
+    }
+
+    private var primaryActionTitle: String {
+        if vm.session.state.isBusy { return "正在准备…" }
+        if vm.session.state.isActive { return "停止并恢复" }
+        return "开始模拟定位"
     }
 
     private var statusColor: Color {
@@ -302,14 +488,8 @@ public struct RootView: View {
         case .paused: return .orange
         case .preparing, .restoring: return .blue
         case .failed: return .red
-        case .idle: return .gray
+        case .idle: return .green
         }
-    }
-
-    private var etaText: String {
-        guard let eta = vm.session.eta else { return "—" }
-        let minutes = Int(eta / 60)
-        return minutes >= 1 ? "\(minutes) 分钟" : "\(Int(eta)) 秒"
     }
 }
 

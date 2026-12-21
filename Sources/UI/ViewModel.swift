@@ -22,6 +22,8 @@ public final class WrapPinViewModel: ObservableObject {
     public let geocoding: GeocodingService
     public let pairing: PairingStore
     public let tunnel: TunnelController
+    /// 这台 iPhone 的真实位置（只用于把地图移到当前位置 + 蓝点）
+    public let userLocation = UserLocationProvider()
     private let preferences: GnoixPreferencesProviding
     private let logger: GnoixLogging
 
@@ -51,11 +53,15 @@ public final class WrapPinViewModel: ObservableObject {
     @Published public var showPairingSheet = false
     @Published public var showRoutePanel = false
     @Published public var showSavedPlaces = false
+    @Published public var showSettings = false
+    @Published public var showStatusSheet = false
     @Published public var pairingRecord: PairingRecord?
     @Published public var diagnostics: String = ""
     @Published public var keepAliveEnabled: Bool
 
     private var cancellables: Set<AnyCancellable> = []
+    /// 进页面只自动定位一次，之后交给用户手动点「回到当前位置」
+    private var hasAutoLocated = false
 
     public init(context: GnoixModuleContext) {
         self.preferences = context.preferences
@@ -89,6 +95,56 @@ public final class WrapPinViewModel: ObservableObject {
         pairingRecord = pairing.load()
         let probe = tunnel.probe()
         logger.log("[WrapPin] 通道探测：\(probe.label)", level: .info, tag: "tunnel")
+        // 进页面默认定位一次，把地图落到自己当前位置
+        focusOnUserLocation()
+    }
+
+    // MARK: 当前位置
+
+    /// 取一次真实位置并移动镜头。`force` 为 false 时只在首次进入页面时自动触发。
+    public func focusOnUserLocation(force: Bool = false) {
+        if !force {
+            guard !hasAutoLocated else { return }
+            hasAutoLocated = true
+        }
+        userLocation.requestOnce { [weak self] coordinate in
+            Task { @MainActor in
+                guard let self else { return }
+                // 用户已经手动选过点就不抢镜头，只保留蓝点
+                if self.selectedPlace == nil {
+                    self.camera = .region(MKCoordinateRegion(center: coordinate,
+                                                             latitudinalMeters: 3000,
+                                                             longitudinalMeters: 3000))
+                }
+                self.logger.log("[WrapPin] 当前位置 \(String(format: "%.5f", coordinate.latitude)), \(String(format: "%.5f", coordinate.longitude))",
+                                level: .info, tag: "location")
+            }
+        }
+    }
+
+    /// 地图右下角那颗靶心：回到当前位置；没定位到就回到选中点。
+    public func recenterOnUserLocation() {
+        if let here = userLocation.coordinate {
+            camera = .region(MKCoordinateRegion(center: here,
+                                                latitudinalMeters: 3000,
+                                                longitudinalMeters: 3000))
+            return
+        }
+        recenterOnSelection()
+        focusOnUserLocation(force: true)
+    }
+
+    /// 回到当前选中的点（会话激活时回到模拟位置）。
+    public func recenterOnSelection() {
+        if let current = session.current {
+            camera = .region(MKCoordinateRegion(center: current.clCoordinate,
+                                                latitudinalMeters: 1200,
+                                                longitudinalMeters: 1200))
+        } else if let place = selectedPlace {
+            camera = .region(MKCoordinateRegion(center: place.coordinate.clCoordinate,
+                                                latitudinalMeters: 1200,
+                                                longitudinalMeters: 1200))
+        }
     }
 
     public func onDisappear() {
@@ -131,6 +187,38 @@ public final class WrapPinViewModel: ObservableObject {
             let enriched = await geocoding.reverse(sim)
             selectedPlace = Place(name: enriched.name, detail: enriched.detail, coordinate: sim)
         }
+    }
+
+    /// 切换「模拟坐标方式」只改解释基准，不动经纬度数值。
+    /// 这与 WrapPin 一致：地图上取到的点本身是 WGS84，切到 GCJ-02 是告诉设备
+    /// 「按 GCJ-02 理解这个数」，写入前会再换算回 WGS84。
+    public func applyCoordinateMode(_ mode: CoordinateMode) {
+        coordinateMode = mode
+        preferences.set(mode.rawValue, forKey: "wrappin.coordinateMode")
+        guard var place = selectedPlace else { return }
+        place.coordinate.mode = mode
+        selectedPlace = place
+    }
+
+    public func clearSelection() {
+        selectedPlace = nil
+    }
+
+    /// 「预览步行 / 预览驾车」：以当前位置为起点、选中点为终点组一条两点路线。
+    public func previewRoute(_ kind: RouteKind) {
+        guard let place = selectedPlace else { return }
+        routeKind = kind
+        var points: [RoutePoint] = []
+        if let here = userLocation.coordinate {
+            let sim = SimCoordinate(latitude: here.latitude, longitude: here.longitude, mode: .wgs84)
+            points.append(RoutePoint(place: Place(name: "当前位置",
+                                                 detail: sim.formatted(5),
+                                                 coordinate: sim)))
+        }
+        points.append(RoutePoint(place: place))
+        routePoints = points
+        previewPath = nil
+        showRoutePanel = true
     }
 
     public var speedSetting: SpeedSetting {
@@ -267,6 +355,14 @@ public final class WrapPinViewModel: ObservableObject {
             lines.append(IDeviceFFI.shared.failureDetail)
         }
         lines.append("配对记录：\(pairingRecord?.summary ?? "未导入")")
+
+        if let here = userLocation.coordinate {
+            lines.append("当前位置：\(String(format: "%.5f, %.5f", here.latitude, here.longitude))")
+        } else if let error = userLocation.errorText {
+            lines.append("当前位置：\(error)")
+        } else {
+            lines.append("当前位置：未定位")
+        }
 
         let probe = tunnel.probe()
         lines.append("通道：\(probe.label)")
