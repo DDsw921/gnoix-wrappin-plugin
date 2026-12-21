@@ -8,7 +8,7 @@
 //  v1.0.9 / v1.0.10 都在赌 `_remotepairing._tcp` 的广播：先 mDNS 找端口，再
 //  tunnel_create_rppairing。真机两轮结果自相矛盾（一次搜到 2 条但解析不出端口，
 //  一次一条都没搜到），说明「广播在不在」本身就不受我们控制 ——
-//  remotepairingd 只在特定条件下才广播。这条路不能当主路径。
+//  remotepairingd 只在特定条件下才广播。
 //
 //  宿主自己的做法完全不同，而且不碰 mDNS：
 //      lockdown provider → CoreDeviceProxy（TLS）→ tunnel 请求 → adapter + handshake
@@ -23,6 +23,14 @@
 //        否则 CoreDeviceProxy 完成 TLS 后会在 tunnel 请求上被直接挂断。」
 //  所以建隧道之前先 heartbeat_connect，再开一条常驻线程不停 get_marco → send_polo。
 //  少了这一步，现象就是 v1.0.10 截图里那句 `Socket(Os { code: 32, kind: BrokenPipe })`。
+//
+//  —— v1.0.13：整段加硬超时 ——
+//  v1.0.12 真机日志把这条路判了刑：15:59:55.463 打出「② heartbeat_connect」之后
+//  **一行日志都没有了**，直到 16:10 才有新记录；16:11:16 那次一模一样。
+//  也就是说 `heartbeat_connect` 在本机 TCP provider 上会无限期阻塞，把整个建链拖死。
+//  处理办法不是"绕过"，而是**不再同步调用**：整段（① provider → ② 心跳 → ③ tunnel）
+//  丢到一条专用线程跑，主线程只等 `budget` 秒，等不到就判挂死、直接回退到别的路线。
+//  卡住的线程按既有的"不释放句柄"策略留在后台 —— 强行 free 反而会 abort 整个宿主。
 //
 
 import Foundation
@@ -43,6 +51,7 @@ public final class HeartbeatKeeper {
     private var running = true
     private var _rounds = 0
     private var _lastError: String?
+    private let startedAt = Date()
 
     public var rounds: Int {
         lock.lock(); defer { lock.unlock() }
@@ -55,8 +64,16 @@ public final class HeartbeatKeeper {
     }
 
     public var summary: String {
-        if let error = lastError { return "心跳已停：\(error)" }
-        return "心跳 \(rounds) 次"
+        lock.lock()
+        let error = _lastError
+        let done = _rounds
+        lock.unlock()
+        if let error { return "心跳已停：\(error)" }
+        // 一轮都没走完且已经过了 60 秒 → 设备压根没发 Marco
+        if done == 0, Date().timeIntervalSince(startedAt) > 60 {
+            return "心跳 60 秒无响应（设备没发 Marco）"
+        }
+        return "心跳 \(done) 次"
     }
 
     init(client: UnsafeMutableRawPointer,
@@ -88,6 +105,12 @@ public final class HeartbeatKeeper {
     }
 
     /// `heartbeat_get_marco` 会阻塞到设备发来 Marco，所以整段必须独占一条线程。
+    ///
+    /// 为什么不在这里再加一层超时：`idevice.h` 写着「句柄不是线程安全的，
+    /// 必须在同一条线程使用」。把 `get_marco` 挪到另一条线程去等超时，
+    /// 就等于让同一个句柄跨线程 —— 比挂死更容易直接崩。挂死本身是安全的：
+    /// 这条线程只是停在后台等设备，不影响主流程，诊断面板会显示
+    /// 「心跳 60 秒无响应」把这件事说清楚。
     private func loop() {
         let ffi = IDeviceFFI.shared
         var interval: UInt64 = 5
@@ -116,94 +139,166 @@ enum CoreDeviceTunnel {
     /// 上一次失败的原因（拼进 RSDTunnel.lastFailure，让诊断页看得到）
     public private(set) static var lastFailure = ""
 
+    /// 整条 CoreDeviceProxy 路线的硬预算（秒）。超了就当挂死。
+    static let budget: TimeInterval = 8
+
+    /// 建链过程的中间产物，跨线程回传用
+    private final class Outcome {
+        let lock = NSLock()
+        var notes: [String] = []
+        var tunnel: RSDTunnel?
+        var provider: UnsafeMutableRawPointer?
+        var keeper: HeartbeatKeeper?
+
+        func note(_ text: String) {
+            lock.lock(); notes.append(text); lock.unlock()
+        }
+        var snapshot: [String] {
+            lock.lock(); defer { lock.unlock() }
+            return notes
+        }
+    }
+
     /// provider → heartbeat → `tunnel_create_usb` → adapter + handshake。
     /// 失败返回 nil，过程写进 `notes` / `lastFailure`。
+    ///
+    /// v1.0.13：整段跑在专用线程，主线程最多等 `budget` 秒。
     static func open(symbols: IDeviceSymbols,
                      pairing: Data,
                      host: String,
                      port: UInt16,
                      hostname: String) -> RSDTunnel? {
-        let ffi = IDeviceFFI.shared
-        var notes: [String] = []
+        let outcome = Outcome()
+        let gate = DispatchSemaphore(value: 0)
 
-        func fail(_ note: String) -> RSDTunnel? {
-            notes.append(note)
-            TraceLog.step("CoreDevice：\(note)")
-            lastFailure = notes.joined(separator: "\n")
+        let worker = Thread {
+            run(symbols: symbols, pairing: pairing, host: host,
+                port: port, hostname: hostname, into: outcome)
+            gate.signal()
+        }
+        worker.name = "wrappin.coredevice"
+        worker.stackSize = 512 * 1024
+        worker.start()
+
+        if gate.wait(timeout: .now() + budget) == .timedOut {
+            let trail = outcome.snapshot
+            var lines = ["\(Int(budget)) 秒内没建起来，判定挂死"]
+            if let last = trail.last { lines.append("卡在：\(last)") }
+            lines.append(contentsOf: trail.dropLast())
+            lastFailure = lines.joined(separator: "\n")
+            TraceLog.step("CoreDevice：⏱ 超时（\(Int(budget)) 秒），放弃这条路")
+            // 卡住的线程按"不释放句柄"策略留在后台，绝不强杀 ——
+            // 强行 free 会命中 Rust Drop 里的 unwrap，直接把宿主 abort 掉。
             return nil
         }
 
+        if let tunnel = outcome.tunnel {
+            tunnel.notes = outcome.snapshot
+            tunnel.heartbeat = outcome.keeper
+            tunnel.retainedProvider = outcome.provider
+            tunnel.loadServices()
+            lastFailure = ""
+            return tunnel
+        }
+
+        lastFailure = outcome.snapshot.joined(separator: "\n")
+        return nil
+    }
+
+    /// 真正干活的那段，跑在 `wrappin.coredevice` 线程上。
+    private static func run(symbols: IDeviceSymbols,
+                            pairing: Data,
+                            host: String,
+                            port: UInt16,
+                            hostname: String,
+                            into outcome: Outcome) {
+        let ffi = IDeviceFFI.shared
+
         guard let providerNew = symbols.tcpProviderNew else {
-            return fail("宿主未导出 idevice_tcp_provider_new")
+            outcome.note("宿主未导出 idevice_tcp_provider_new")
+            TraceLog.step("CoreDevice：宿主未导出 idevice_tcp_provider_new")
+            return
         }
         guard let createTunnel = symbols.tunnelCreateUSB else {
-            return fail("宿主未导出 tunnel_create_usb（CoreDeviceProxy 路线不可用）")
+            outcome.note("宿主未导出 tunnel_create_usb（CoreDeviceProxy 路线不可用）")
+            TraceLog.step("CoreDevice：宿主未导出 tunnel_create_usb")
+            return
         }
         guard let pairingHandle = try? ffi.pairingHandle(from: pairing) else {
-            return fail("配对文件解析失败")
+            outcome.note("配对文件解析失败")
+            TraceLog.step("CoreDevice：配对文件解析失败")
+            return
         }
 
         // 1. lockdown provider（指向设备自己的 lockdownd，走宿主回环通道）
+        outcome.note("① 建 lockdown provider \(host):\(port)")
         TraceLog.step("CoreDevice：① 建 lockdown provider \(host):\(port)")
         var provider: UnsafeMutableRawPointer?
         let providerError = ffi.sharedSockaddr(host: host, port: port) { sock, _ in
             providerNew(sock, pairingHandle, hostname, &provider)
         }
         if let providerError {
-            return fail("provider 失败：\(ffi.sharedDescribe(providerError) ?? "未知")")
+            let detail = ffi.sharedDescribe(providerError) ?? "未知"
+            outcome.note("① provider 失败：\(detail)")
+            TraceLog.step("CoreDevice：① provider 失败 \(detail)")
+            return
         }
         guard let provider else {
-            return fail("provider 为空")
+            outcome.note("① provider 为空")
+            TraceLog.step("CoreDevice：① provider 为空")
+            return
         }
+        outcome.provider = provider
+        outcome.note("① provider 就绪")
         TraceLog.step("CoreDevice：① provider 就绪")
 
         // 2. Marco/Polo 保活（没有它，CoreDeviceProxy 会在 tunnel 请求上被挂断）
-        var keeper: HeartbeatKeeper?
         if let connectHeartbeat = symbols.heartbeatConnect,
            let getMarco = symbols.heartbeatGetMarco,
            let sendPolo = symbols.heartbeatSendPolo {
             var hbClient: UnsafeMutableRawPointer?
+            outcome.note("② heartbeat_connect")
             TraceLog.step("CoreDevice：② heartbeat_connect")
             if let hbError = connectHeartbeat(provider, &hbClient) {
                 let detail = ffi.sharedDescribe(hbError) ?? "未知"
-                notes.append("heartbeat 连接失败：\(detail)")
+                outcome.note("② heartbeat 连接失败：\(detail)（继续试隧道）")
                 TraceLog.step("CoreDevice：② heartbeat 失败 \(detail)（继续试隧道）")
             } else if let hbClient {
                 let made = HeartbeatKeeper(client: hbClient, getMarco: getMarco, sendPolo: sendPolo)
                 made.start()
-                keeper = made
-                notes.append("Marco/Polo 保活已启动")
+                outcome.keeper = made
+                outcome.note("② Marco/Polo 保活已启动")
                 TraceLog.step("CoreDevice：② 心跳线程已启动")
             }
         } else {
-            notes.append("宿主缺少 heartbeat_get_marco / send_polo，跳过保活（大概率会被挂断）")
+            outcome.note("② 宿主缺少 heartbeat_get_marco / send_polo，跳过保活（大概率会被挂断）")
             TraceLog.step("CoreDevice：② 缺心跳符号")
         }
 
         // 3. CoreDeviceProxy → adapter + handshake
+        outcome.note("③ tunnel_create_usb")
         TraceLog.step("CoreDevice：③ 调 tunnel_create_usb")
         var adapter: UnsafeMutableRawPointer?
         var handshake: UnsafeMutableRawPointer?
         let tunnelError = createTunnel(provider, &adapter, &handshake)
         if let tunnelError {
             let detail = ffi.sharedDescribe(tunnelError) ?? "未知"
-            keeper?.stop()
-            return fail("tunnel_create_usb 失败：\(detail)")
+            outcome.keeper?.stop()
+            outcome.note("③ tunnel_create_usb 失败：\(detail)")
+            TraceLog.step("CoreDevice：③ 失败 \(detail)")
+            return
         }
         guard let adapter, let handshake else {
-            keeper?.stop()
-            return fail("tunnel_create_usb 未返回句柄")
+            outcome.keeper?.stop()
+            outcome.note("③ tunnel_create_usb 未返回句柄")
+            TraceLog.step("CoreDevice：③ 未返回句柄")
+            return
         }
         TraceLog.step("CoreDevice：③ 隧道已建立")
 
-        let made = RSDTunnel(symbols: symbols,
-                             adapter: adapter,
-                             handshake: handshake,
-                             endpointText: "CoreDeviceProxy · \(host):\(port)")
-        made.notes = notes
-        made.heartbeat = keeper
-        made.retainedProvider = provider
-        made.loadServices()
-        return made
+        outcome.tunnel = RSDTunnel(symbols: symbols,
+                                   adapter: adapter,
+                                   handshake: handshake,
+                                   endpointText: "CoreDeviceProxy · \(host):\(port)")
     }
 }

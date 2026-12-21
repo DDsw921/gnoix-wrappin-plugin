@@ -81,17 +81,30 @@ public final class RSDTunnel {
     }
 
     /// 复用已经搜到的广播，避免重复 mDNS（诊断路径会先列广播再建隧道）。
+    ///
+    /// 顺序：**先 mDNS + RPPairing**，全失败再退 CoreDeviceProxy。
+    /// 为什么 RPPairing 优先：我们手里是 RPPairing 配对文件，只有
+    /// `tunnel_create_rppairing` 认它；CoreDeviceProxy 走的是经典 lockdownd 会话，
+    /// 而经典会话要的是经典配对记录（HostID/RootCertificate 那套），我们并没有。
     public static func open(pairing: Data, hostname: String, peers: [RPPeer]) -> RSDTunnel? {
-        let ffi = IDeviceFFI.shared
         lastFailure = ""
-
-        guard let symbols = try? ffi.sharedSymbols() else {
+        guard let symbols = try? IDeviceFFI.shared.sharedSymbols() else {
             lastFailure = "IDevice.framework 符号不可用"
             return nil
         }
 
-        // 先走 CoreDeviceProxy：确定性路径，不看 mDNS 脸色。
-        // 宿主自己的建链（SideFFI → tunnel_create_usb）也是这一条。
+        var failures: [String] = []
+
+        // —— 路线 A：mDNS + RPPairing ——
+        var rpFailure = ""
+        if let made = rppairing(pairing: pairing, hostname: hostname,
+                                peers: peers, symbols: symbols, failure: &rpFailure) {
+            return made
+        }
+        if !rpFailure.isEmpty { failures.append(rpFailure) }
+
+        // —— 路线 B：CoreDeviceProxy（兜底，8 秒硬预算）——
+        TraceLog.step("RSD：改试 CoreDeviceProxy（限时 8 秒）")
         if let core = CoreDeviceTunnel.open(symbols: symbols,
                                            pairing: pairing,
                                            host: TunnelController.loopbackHost,
@@ -100,38 +113,53 @@ public final class RSDTunnel {
             TraceLog.step("RSD：隧道已建立（CoreDeviceProxy）")
             return core
         }
-        TraceLog.step("RSD：CoreDeviceProxy 未成，退回 mDNS + RPPairing")
+        if !CoreDeviceTunnel.lastFailure.isEmpty {
+            failures.append("CoreDeviceProxy：\n" + CoreDeviceTunnel.lastFailure)
+        }
 
+        lastFailure = failures.joined(separator: "\n\n")
+        return nil
+    }
+
+    private static func rppairing(pairing: Data,
+                                  hostname: String,
+                                  peers: [RPPeer],
+                                  symbols: IDeviceSymbols,
+                                  failure: inout String) -> RSDTunnel? {
+        let ffi = IDeviceFFI.shared
         guard let tunnel = symbols.tunnelCreateRPPairing else {
-            lastFailure = "宿主未导出 tunnel_create_rppairing"
+            failure = "宿主未导出 tunnel_create_rppairing"
             return nil
         }
         guard let pairingHandle = try? ffi.pairingHandle(from: pairing) else {
-            lastFailure = "配对文件解析失败"
+            failure = "配对文件解析失败"
             return nil
         }
 
+        // 广播里的地址可能是别的设备，先把「本机自己的 IP」挑出来优先试：
+        // 设备自己就是本机，只有连自己才能改自己的位置。
+        let mine = LocalAddresses.ipv4()
         var attempts: [(host: String, port: UInt16, label: String)] = []
-        for peer in peers where peer.port != 0 {
-            // 设备自己就是本机：127.0.0.1 最直接，不需要任何 VPN
-            attempts.append(("127.0.0.1", peer.port, "本机回环 · \(peer.name)"))
+        let ordered = peers.sorted { lhs, rhs in
+            let l = mine.contains(lhs.host) || lhs.host == "127.0.0.1"
+            let r = mine.contains(rhs.host) || rhs.host == "127.0.0.1"
+            return l && !r
+        }
+        for peer in ordered where peer.port != 0 {
+            let isSelf = mine.contains(peer.host) || peer.host == "127.0.0.1"
+            attempts.append(("127.0.0.1", peer.port, isSelf ? "本机回环 · \(peer.name)" : "本机回环（未确认归属）· \(peer.name)"))
             attempts.append((TunnelController.loopbackHost, peer.port, "回环通道 · \(peer.name)"))
-            // sharedSockaddr 只会填 IPv4，IPv6 链路本地地址塞进去会变成 0.0.0.0
+            // sharedSockaddr 只填 IPv4，IPv6 链路本地塞进去会变成 0.0.0.0
             if !peer.host.isEmpty, peer.host.contains("."), peer.host != "127.0.0.1" {
-                attempts.append((peer.host, peer.port, "广播地址 · \(peer.name)"))
+                attempts.append((peer.host, peer.port, (isSelf ? "本机地址" : "广播地址") + " · \(peer.name)"))
             }
         }
 
         if attempts.isEmpty {
-            let coreNotes = CoreDeviceTunnel.lastFailure
-            var message = peers.isEmpty
-                ? "没有搜到 _remotepairing._tcp 广播（设备可能没开开发者模式，或 mDNS 被拦）"
-                : "搜到了广播但解析不出端口"
-            if !coreNotes.isEmpty {
-                message += "\nCoreDeviceProxy 也没成：\n" + coreNotes
-            }
-            lastFailure = message
-            TraceLog.step("RSD：\(lastFailure)")
+            failure = peers.isEmpty
+                ? "mDNS：没有搜到 _remotepairing._tcp 广播"
+                : "mDNS：搜到 \(peers.count) 个广播，但一个端口都没解析出来"
+            TraceLog.step("RSD：\(failure)")
             return nil
         }
 
@@ -165,7 +193,7 @@ public final class RSDTunnel {
             return made
         }
 
-        lastFailure = notes.joined(separator: "\n")
+        failure = notes.joined(separator: "\n")
         return nil
     }
 
