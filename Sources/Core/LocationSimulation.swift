@@ -96,20 +96,47 @@ public final class SelfMadeLocationSimulation: DeviceLink {
         client = lockClient
         TraceLog.step("② lockdownd 就绪")
 
+        // 2.5 读设备信息（越早越好：StartService 失败时能知道是哪个 iOS 版本）
+        readDeviceInfo()
+        TraceLog.step("② 设备信息：\(productVersion ?? "未知") / \(deviceName ?? "未知")")
+
+        // 2.6 尝试建立 lockdown 会话（iOS 上多数服务要先 StartSession 才让 StartService）
+        if let startSession = symbols.lockdowndStartSession {
+            TraceLog.step("②b 调 lockdownd_start_session")
+            do {
+                let sessionPairing = try ffi.pairingHandle(from: pairing)
+                let sessionError = startSession(lockClient, sessionPairing)
+                if let sessionError {
+                    TraceLog.step("②b start_session 报错：\(ffi.sharedDescribe(sessionError) ?? "?")")
+                } else {
+                    TraceLog.step("②b start_session 成功")
+                }
+            } catch {
+                TraceLog.step("②b start_session 跳过：\(error.localizedDescription)")
+            }
+        } else {
+            TraceLog.step("②b 宿主未导出 lockdownd_start_session，跳过")
+        }
+
         // 3. 启动 com.apple.dt.simulatelocation
         var svcPort: UInt16 = 0
         var ssl = false
         TraceLog.step("③ 调 lockdownd_start_service(com.apple.dt.simulatelocation)")
         let serviceError = startService(lockClient, "com.apple.dt.simulatelocation", &svcPort, &ssl)
         TraceLog.step("③ start_service 返回 port=\(svcPort) ssl=\(ssl)")
-        try ffi.sharedCheck(serviceError, context: "启动定位模拟服务失败（设备可能已不支持该服务）")
+        if let serviceError {
+            let detail = ffi.sharedDescribe(serviceError) ?? "未知错误"
+            TraceLog.step("③ start_service 报错：\(detail)")
+            throw IDeviceError(code: -1, subCode: 0,
+                               message: "启动定位模拟服务失败（设备 \(productVersion ?? "未知 iOS")）：\(detail)")
+        }
         if ssl {
             throw IDeviceError(code: -1, subCode: 0,
                                message: "定位模拟服务要求 SSL 加密，当前实现未支持")
         }
         guard svcPort != 0 else {
             throw IDeviceError(code: -1, subCode: 0,
-                               message: "定位模拟服务未返回端口")
+                               message: "定位模拟服务未返回端口（设备 \(productVersion ?? "未知 iOS")，该版本可能已移除 com.apple.dt.simulatelocation）")
         }
         servicePort = svcPort
 
@@ -120,10 +147,7 @@ public final class SelfMadeLocationSimulation: DeviceLink {
             throw IDeviceError(code: -1, subCode: 0,
                                message: "连不上定位模拟服务端口 \(host):\(svcPort)")
         }
-        TraceLog.step("④ 服务端口已连通")
-
-        // 5. 读设备信息（纯诊断用，放最后，失败也不影响模拟）
-        readDeviceInfo()
+        TraceLog.step("④ 服务端口已连通（设备 \(productVersion ?? "未知")）")
         TraceLog.step("⑤ 连接完成")
     }
 
@@ -176,13 +200,20 @@ public final class SelfMadeLocationSimulation: DeviceLink {
         try Self.writeAll(fd: fd, data: data)
     }
 
+    /// 只关 socket，**不释放** provider / lockdownd 句柄。
+    ///
+    /// 原因：连接中途失败时，Rust 侧对象内部状态是坏的（socket 半关闭、会话没建立），
+    /// 此时 `lockdownd_client_free` / `idevice_provider_free` 触发 Drop 里的 unwrap 失败，
+    /// 直接 abort 整个进程 —— 真机就表现为「点了开始模拟，宿主闪退」。
+    /// 每次尝试漏掉两个小句柄（几百字节）比闪退划算得多。
     public func disconnect() {
         if fd >= 0 {
             Darwin.close(fd)
             fd = -1
         }
-        if let client { symbols?.lockdowndClientFree?(client) }
-        if let provider { symbols?.providerFree?(provider) }
+        if client != nil || provider != nil {
+            TraceLog.step("断开：保留 FFI 句柄（不释放，避免 Rust Drop 崩溃）")
+        }
         client = nil
         provider = nil
     }

@@ -63,6 +63,7 @@ typealias FnErrTunnelCreate = @convention(c) (
 ) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
 
 typealias FnErrHandleHandle = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, UnsafeMutablePointer<UnsafeMutableRawPointer?>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
+typealias FnErrHandleHandle2 = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
 typealias FnErrHandleOut = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutablePointer<UnsafeMutableRawPointer?>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
 typealias FnErrSet = @convention(c) (UnsafeMutableRawPointer?, Double, Double) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
 typealias FnErrSetStrings = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
@@ -119,6 +120,7 @@ struct IDeviceSymbols {
     var lockdowndClientFree: FnVoidHandle?
     var lockdowndGetValue: FnErrGetValue?
     var lockdowndStartService: FnErrStartService?
+    var lockdowndStartSession: FnErrHandleHandle2?
 
     // lockdown 版定位模拟（iOS 16 及以下）
     var lockdownSimConnect: FnErrHandleOut?
@@ -307,6 +309,7 @@ public final class IDeviceFFI {
         s.lockdowndClientFree = sym("lockdownd_client_free").map { unsafeBitCast($0, to: FnVoidHandle.self) }
         s.lockdowndGetValue = sym("lockdownd_get_value").map { unsafeBitCast($0, to: FnErrGetValue.self) }
         s.lockdowndStartService = sym("lockdownd_start_service").map { unsafeBitCast($0, to: FnErrStartService.self) }
+        s.lockdowndStartSession = sym("lockdownd_start_session").map { unsafeBitCast($0, to: FnErrHandleHandle2.self) }
 
         s.lockdownSimConnect = sym("lockdown_location_simulation_connect").map { unsafeBitCast($0, to: FnErrHandleOut.self) }
         s.lockdownSimSet = sym("lockdown_location_simulation_set").map { unsafeBitCast($0, to: FnErrSetStrings.self) }
