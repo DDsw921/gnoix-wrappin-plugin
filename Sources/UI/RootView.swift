@@ -33,6 +33,7 @@ public struct RootView: View {
     @State private var loopbackMessage = "正在检测这台 iPhone…"
 
     @FocusState private var isSearchFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     // 底部卡片三档
     @State private var dockPosition: DockPosition = .medium
@@ -41,6 +42,13 @@ public struct RootView: View {
     @State private var dockContentHeight: CGFloat = 240
     @State private var compactHeaderHeight: CGFloat = 0
     @State private var bottomDockHeight: CGFloat = 0
+
+    // 地图相机（WrapPin 的 mapControls 需要实时朝向 / 距离 / 中心点）
+    @State private var mapHeading: Double = 0
+    @State private var mapDistance: CLLocationDistance = 2000
+    @State private var mapCenter: CLLocationCoordinate2D?
+    /// 精确选点：地图中心十字准星对准哪里就选哪里
+    @State private var isPreciselyPicking = false
 
     private enum DockPosition: Int {
         case collapsed, medium, expanded
@@ -55,7 +63,8 @@ public struct RootView: View {
             ZStack(alignment: .top) {
                 mapLayer
                 topOverlay(availableHeight: geometry.size.height)
-                sideControls
+                precisionOverlay
+                mapControls
                 bottomDock(availableHeight: geometry.size.height)
             }
         }
@@ -109,7 +118,13 @@ public struct RootView: View {
                 }
             }
             .mapStyle(vm.mapStyle)
+            .onMapCameraChange(frequency: .onEnd) { context in
+                mapHeading = context.camera.heading
+                mapDistance = context.camera.distance
+                mapCenter = context.camera.centerCoordinate
+            }
             .onTapGesture { location in
+                if isPreciselyPicking { return }
                 if isSearchFocused {
                     isSearchFocused = false
                     return
@@ -308,20 +323,183 @@ public struct RootView: View {
         }
     }
 
-    // MARK: 右侧按钮
+    // MARK: 右侧地图控件
+    //
+    // 对齐 WrapPin 的 mapControls：右下角一列 44×44 玻璃圆按钮，
+    // 按状态决定出现哪几颗（精确选点 / 查看模拟目标 / 指南针 / 回到我的位置）。
 
-    private var sideControls: some View {
-        VStack(spacing: 10) {
+    private var mapControls: some View {
+        VStack(spacing: 0) {
             Spacer(minLength: 0)
             HStack {
                 Spacer(minLength: 0)
-                mapCircleButton(icon: "location.north.fill", tint: .blue) {
-                    vm.recenterOnUserLocation()
+                VStack(spacing: 10) {
+                    if canPickPrecisely {
+                        mapControl("精确选点", symbol: "scope") { beginPrecisionSelection() }
+                    }
+                    if let current = vm.session.current {
+                        mapControl("查看模拟位置", symbol: "location.circle.fill") {
+                            centerMap(on: current.clCoordinate, meters: 1200)
+                        }
+                    }
+                    if shouldShowMapCompass {
+                        compassButton
+                    }
+                    mapControl("回到我的位置", symbol: "location.fill", tint: .blue) {
+                        vm.recenterOnUserLocation()
+                    }
                 }
+                .animation(
+                    reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82),
+                    value: isPreciselyPicking
+                )
             }
             .padding(.trailing, 16)
             .padding(.bottom, bottomDockHeight + 10)
         }
+    }
+
+    private func mapControl(
+        _ title: String,
+        symbol: String,
+        tint: Color = .primary,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 44, height: 44)
+                .liquidGlassControl(in: Circle())
+        }
+        .wrapPinGlassButtonStyle()
+        .accessibilityLabel(title)
+    }
+
+    private var compassButton: some View {
+        Button {
+            resetMapHeading()
+        } label: {
+            CompassRoseDial()
+                .rotationEffect(.degrees(-mapHeading))
+                .frame(width: 44, height: 44)
+                .liquidGlassControl(in: Circle())
+        }
+        .wrapPinGlassButtonStyle()
+        .accessibilityLabel("回到正北")
+    }
+
+    private var shouldShowMapCompass: Bool {
+        let remainder = mapHeading.truncatingRemainder(dividingBy: 360)
+        let normalised = remainder >= 0 ? remainder : remainder + 360
+        return min(normalised, 360 - normalised) > 1
+    }
+
+    private func resetMapHeading() {
+        guard let center = mapCenter else { return }
+        let northUp = MapCamera(centerCoordinate: center, distance: mapDistance, heading: 0)
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
+            vm.camera = .camera(northUp)
+        }
+    }
+
+    private func centerMap(on coordinate: CLLocationCoordinate2D, meters: CLLocationDistance) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
+            vm.camera = .region(
+                MKCoordinateRegion(center: coordinate,
+                                   latitudinalMeters: meters,
+                                   longitudinalMeters: meters)
+            )
+        }
+    }
+
+    // MARK: 精确选点
+
+    private var canPickPrecisely: Bool {
+        !isPreciselyPicking
+            && !vm.showRoutePanel
+            && !vm.isSearching
+            && !vm.session.state.isBusy
+            && !isSearchFocused
+    }
+
+    private func beginPrecisionSelection() {
+        guard canPickPrecisely else { return }
+        isSearchFocused = false
+        showSearchResults = false
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+            isPreciselyPicking = true
+        }
+    }
+
+    private func confirmPrecisionSelection() {
+        guard let coordinate = mapCenter ?? vm.camera.region?.center else { return }
+        isPreciselyPicking = false
+        showSearchResults = false
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            vm.pickOnMap(coordinate)
+            dockPosition = .medium
+        }
+    }
+
+    @ViewBuilder
+    private var precisionOverlay: some View {
+        if isPreciselyPicking {
+            ZStack {
+                VStack(spacing: 6) {
+                    Image(systemName: "scope")
+                        .font(.system(size: 36, weight: .light))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.5), radius: 3, y: 1)
+                    Circle()
+                        .fill(.white)
+                        .frame(width: 5, height: 5)
+                        .shadow(color: .black.opacity(0.5), radius: 2, y: 1)
+                }
+                .allowsHitTesting(false)
+
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    precisionBar
+                        .padding(.bottom, bottomDockHeight + 20)
+                }
+            }
+        }
+    }
+
+    private var precisionBar: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "hand.draw")
+                .font(.system(size: 13))
+                .foregroundStyle(.blue)
+            Text("拖动地图，把准星对准要模拟的位置")
+                .font(.system(size: 13))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Spacer(minLength: 8)
+            Button("取消") {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                    isPreciselyPicking = false
+                }
+            }
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(.secondary)
+
+            Button {
+                confirmPrecisionSelection()
+            } label: {
+                Text("确定")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .frame(height: 30)
+                    .background(Color.blue, in: Capsule())
+            }
+            .disabled(mapCenter == nil)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 48)
+        .liquidGlassSurface(in: Capsule(), prominentShadow: true)
     }
 
     // MARK: 底部卡片
@@ -760,6 +938,41 @@ public struct RootView: View {
         lines.append(TraceLog.text)
         lines.append("")
         return lines.joined(separator: "\n")
+    }
+}
+
+// MARK: - 指南针
+
+/// WrapPin 的 CompassRoseDial：34×34 的罗盘面，整颗随地图朝向反向旋转。
+private struct CompassRoseDial: View {
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(.primary.opacity(0.06))
+
+            Circle()
+                .strokeBorder(.primary.opacity(0.28), lineWidth: 0.8)
+
+            Text("N")
+                .foregroundStyle(.red)
+                .offset(y: -10.5)
+
+            Text("E")
+                .offset(x: 10.5)
+
+            Text("S")
+                .offset(y: 10.5)
+
+            Text("W")
+                .offset(x: -10.5)
+
+            Circle()
+                .fill(.primary.opacity(0.65))
+                .frame(width: 3, height: 3)
+        }
+        .font(.system(size: 7.5, weight: .bold, design: .rounded))
+        .foregroundStyle(.primary.opacity(0.78))
+        .frame(width: 34, height: 34)
     }
 }
 
