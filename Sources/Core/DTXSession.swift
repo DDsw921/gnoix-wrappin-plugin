@@ -85,20 +85,19 @@ private enum DTXArchive {
     }
 
     /// bpylist2 兼容的 **内联 Double** NSKeyedArchive：
-    /// `{"$archiver":"NSKeyedArchiver","$top":UID(1),"$objects":["$null", <real 8B>],"$version":10000}`
+    /// `{"$archiver":"NSKeyedArchiver","$version":100000,
+    ///  "$objects":["$null", <real 8B>], "$top":{"root":UID(1)}}`
     ///
-    /// v1.0.20 关键修复：pymobiledevice3 (`bpylist2.archiver.archive(float)`) 与 WrapPin 原版
-    /// 对 `simulateLocationWithLatitude:longitude:` 的两个 double 参数都采用内联 real，
-    /// 而不是 `NSKeyedArchiver(NSNumber)` 的 `{"NS.dbl":..., "$class":NSNumber}` 对象字典。
-    /// v1.0.19 设备虽回 OK（type=0），但参数被 DTX 层当作字典/NSCoding 对象而非数值，
-    /// 导致系统定位静默不变。这里手写最小 bplist00，与 WrapPin 字节级对齐。
+    /// v1.0.21 关键修复：v1.0.20 把 `$version` 写成 10000、`$top` 写成裸 UID，
+    /// 设备 NSKeyedUnarchiver 明确回 `incomprehensible archive version (10000)`。
+    /// 现在对象表顺序与字段完全照 `bpylist2.archiver.archive(float)`（plistlib FMT_BINARY），
+    /// 字节级对齐 pymobiledevice3 / WrapPin 原版（146 B）。
     static func inlineDouble(_ value: Double) -> Data {
         var objects: [Data] = []
-        func add(_ bytes: Data) -> UInt8 {
+        func add(_ bytes: Data) {
             objects.append(bytes)
-            return UInt8(objects.count - 1)
         }
-        func ascii(_ text: String) -> UInt8 {
+        func ascii(_ text: String) {
             let raw = Array(text.utf8)
             var out = Data()
             if raw.count < 15 {
@@ -109,36 +108,25 @@ private enum DTXArchive {
                 out.append(UInt8(raw.count))
             }
             out.append(contentsOf: raw)
-            return add(out)
-        }
-        func uidObject(_ index: UInt8) -> UInt8 {
-            add(Data([0x80, index]))
+            add(out)
         }
 
-        let iNull = ascii("$null")                          // 0
-        var real = Data([0x23])                             // bplist real (8 B, big-endian IEEE754)
+        add(Data([0xD4, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x09, 0x0C])) // 0 根字典
+        ascii("$archiver")                       // 1
+        ascii("$objects")                        // 2
+        ascii("$top")                            // 3
+        ascii("$version")                        // 4
+        ascii("NSKeyedArchiver")                 // 5
+        add(Data([0xA2, 0x07, 0x08]))            // 6 $objects = [UID(7) "$null", UID(8) real]
+        ascii("$null")                           // 7
+        var real = Data([0x23])                  // 8 bplist real (8 B, big-endian IEEE754)
         var bits = value.bitPattern.bigEndian
         withUnsafeBytes(of: &bits) { real.append(contentsOf: $0) }
-        let iReal = add(real)                               // 1
-        let iArchiver = ascii("$archiver")                  // 2
-        let iArchiverName = ascii("NSKeyedArchiver")        // 3
-        let iTop = ascii("$top")                            // 4
-        let iObjects = ascii("$objects")                    // 5
-        let iVersion = ascii("$version")                    // 6
-        let iVersion10000 = add(Data([0x11, 0x27, 0x10]))   // 7
-        let iObjectsArray = add(Data([0xA2, iNull, iReal])) // 8
-        let iTopUid = uidObject(iReal)                      // 9 -> UID(1)
-
-        let entries = [
-            (iTop, iTopUid),
-            (iArchiver, iArchiverName),
-            (iObjects, iObjectsArray),
-            (iVersion, iVersion10000)
-        ].sorted { $0.0 < $1.0 }
-        var root = Data([0xD0 | UInt8(entries.count)])
-        root.append(contentsOf: entries.map { $0.0 })
-        root.append(contentsOf: entries.map { $1 })
-        let iRoot = add(root)                               // 10
+        add(real)
+        add(Data([0xD1, 0x0A, 0x0B]))            // 9 $top = {UID(10) "root": UID(11)}
+        ascii("root")                            // 10
+        add(Data([0x80, 0x01]))                  // 11 UID(1) -> $objects[1]
+        add(Data([0x12, 0x00, 0x01, 0x86, 0xA0])) // 12 $version = 100000
 
         var out = Data("bplist00".utf8)
         var offsets: [Int] = []
@@ -148,12 +136,11 @@ private enum DTXArchive {
         }
         let tableOffset = out.count
         for offset in offsets {
-            var be = UInt64(offset).bigEndian
-            withUnsafeBytes(of: &be) { out.append(contentsOf: $0) }
+            out.append(UInt8(offset))            // 全部 offset < 128，offsetIntSize = 1
         }
-        // trailer：6 B 保留 + offsetIntSize(8) + objectRefSize(1) + numObjects + topObject + offsetTableOffset
-        out.append(contentsOf: [0, 0, 0, 0, 0, 0, 8, 1])
-        for number in [UInt64(objects.count), UInt64(iRoot), UInt64(tableOffset)] {
+        // trailer：6 B 保留 + offsetIntSize(1) + objectRefSize(1) + numObjects + topObject(=0) + offsetTableOffset
+        out.append(contentsOf: [0, 0, 0, 0, 0, 0, 1, 1])
+        for number in [UInt64(objects.count), UInt64(0), UInt64(tableOffset)] {
             var be = number.bigEndian
             withUnsafeBytes(of: &be) { out.append(contentsOf: $0) }
         }
