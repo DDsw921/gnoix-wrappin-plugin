@@ -446,7 +446,7 @@ public final class RSDLocationLink: DeviceLink {
 
     public func setLocation(latitude: Double, longitude: Double) throws {
         try perform {
-            if let dtx {
+            if let dtx = self.dtx {
                 try dtx.setLocation(latitude: latitude, longitude: longitude)
             } else {
                 let payload = String(format: "%.6f,%.6f", latitude, longitude)
@@ -459,7 +459,7 @@ public final class RSDLocationLink: DeviceLink {
         // 没连上时静默返回：用户只是想恢复真实位置，不该报错
         guard isConnected else { return }
         try perform {
-            if let dtx {
+            if let dtx = self.dtx {
                 try dtx.stop()
             } else {
                 try self.sendOnQueue(Self.frame(command: 1, payload: ""))
