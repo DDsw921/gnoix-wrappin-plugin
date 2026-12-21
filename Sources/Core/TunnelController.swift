@@ -70,18 +70,34 @@ public final class TunnelController {
     /// 注意：不能只看「有没有 utun 接口」就判定就绪 —— 系统里可能存在别的 VPN
     /// 留下的 utun，接口在、但 10.7.0.1 的端口并不通。所以这里以实际 TCP 探测为准，
     /// utun 只用来解释「为什么不通」。
-    public func probe() -> TunnelState {
-        let remote = LinkProbe.canConnect(host: Self.loopbackHost, port: Self.remotePairingPort, timeout: 0.6)
-        if remote.ok {
+    ///
+    /// v1.0.24：本类是 @MainActor，而 TCP 探测即使加了超时也是阻塞式的。
+    /// 一旦回环通道离线，探测在设备上会等满 timeout，主线程被占住就是「宿主卡死」。
+    /// 所以真正的 socket 工作全部丢到 detached 任务里跑，主线程只收结果。
+    public func probe() async -> TunnelState {
+        // 这些常量属于 @MainActor 类型，必须先在这里取出来，
+        // detached 闭包里再访问静态成员会被并发检查拦下。
+        let host = Self.loopbackHost
+        let remotePort = Self.remotePairingPort
+        let lockdownPort = Self.lockdownPort
+        let snapshot = await Task.detached(priority: .userInitiated) { () -> (Bool, Bool, String?) in
+            let remote = LinkProbe.canConnect(host: host, port: remotePort, timeout: 0.6)
+            if remote.ok { return (true, false, nil) }
+            let lockdown = LinkProbe.canConnect(host: host, port: lockdownPort, timeout: 0.6)
+            if lockdown.ok { return (false, true, nil) }
+            return (false, false, UtunScanner.activeUtunAddress())
+        }.value
+
+        let (remoteOK, lockdownOK, utun) = snapshot
+        if remoteOK {
             state = .connected("10.7.0.1:\(Self.remotePairingPort) 可达")
             return state
         }
-        let lockdown = LinkProbe.canConnect(host: Self.loopbackHost, port: Self.lockdownPort, timeout: 0.6)
-        if lockdown.ok {
+        if lockdownOK {
             state = .connected("10.7.0.1:\(Self.lockdownPort) 可达")
             return state
         }
-        if let utun = Self.activeUtunAddress() {
+        if let utun {
             state = .failed("有 utun（\(utun)），但 10.7.0.1 的 49152 与 62078 都不通，回环扩展可能没在转发")
             return state
         }
@@ -101,9 +117,17 @@ public final class TunnelController {
             // v1.0.23：广播存在 ≠ 能连。回环扩展离线时设备仍会广播（常只给 ::1），
             // 这里必须真探一次端口，否则会把「没开回环 App」误判成就绪，
             // 一路跌到经典 lockdown 分支去调 lockdownd_connect 而闪退。
-            let loopbackOK = LinkProbe.canConnect(host: Self.loopbackHost, port: first.port, timeout: 0.6).ok
-            let directOK = LinkProbe.canConnect(host: first.host, port: first.port, timeout: 0.6).ok
-            if loopbackOK || directOK {
+            // v1.0.24：探测丢到 detached，别在主线程等 socket。
+            let peerHost = first.host
+            let peerPort = first.port
+            let loopbackHost = Self.loopbackHost
+            let reach = await Task.detached(priority: .userInitiated) { () -> (Bool, Bool) in
+                let loopbackOK = LinkProbe.canConnect(host: loopbackHost, port: peerPort, timeout: 0.6).ok
+                if loopbackOK { return (true, false) }
+                let directOK = LinkProbe.canConnect(host: peerHost, port: peerPort, timeout: 0.6).ok
+                return (false, directOK)
+            }.value
+            if reach.0 || reach.1 {
                 state = .connected("remotepairing \(first.port) 已广播，无需回环通道")
                 logger.log("[WrapPin] 命中设备广播：\(first.display)", level: .info, tag: "tunnel")
                 return state
@@ -112,7 +136,7 @@ public final class TunnelController {
                        level: .warn, tag: "tunnel")
         }
 
-        let current = probe()
+        let current = await probe()
         if current.isReady { return current }
 
         state = .connecting
@@ -122,7 +146,7 @@ public final class TunnelController {
             // 扩展启动到 utun 生效有延迟，最多等 8 秒
             for _ in 0..<16 {
                 try? await Task.sleep(nanoseconds: 500_000_000)
-                let after = probe()
+                let after = await probe()
                 if after.isReady {
                     logger.log("[WrapPin] 回环通道已就绪：\(after.label)", level: .info, tag: "tunnel")
                     return after
@@ -202,6 +226,16 @@ public final class TunnelController {
     }
 
     // MARK: utun 探测
+
+    /// 枚举本机 utun 接口地址，判断是否已有回环/代理类通道在线。
+    public static func activeUtunAddress() -> String? { UtunScanner.activeUtunAddress() }
+}
+
+// MARK: - utun 枚举（非隔离）
+
+/// `TunnelController` 是 @MainActor，它的静态成员不能在 detached 任务里访问；
+/// 而通道探测必须跑在后台线程，所以把这段纯 POSIX 逻辑单独放到非隔离类型里。
+public enum UtunScanner {
 
     /// 枚举本机 utun 接口地址，判断是否已有回环/代理类通道在线。
     public static func activeUtunAddress() -> String? {

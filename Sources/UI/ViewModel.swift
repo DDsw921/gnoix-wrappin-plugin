@@ -110,10 +110,22 @@ public final class WrapPinViewModel: ObservableObject {
     // MARK: 生命周期
 
     public func onAppear() {
-        _ = IDeviceFFI.shared.prepare()
         pairingRecord = pairing.load()
-        let probe = tunnel.probe()
-        logger.log("[WrapPin] 通道探测：\(probe.label)", level: .info, tag: "tunnel")
+
+        // v1.0.24：这里是「宿主点定位 tab 卡死」的根因位置。
+        // 旧代码在 onAppear 里同步做 FFI 加载 + tunnel.probe()；而回环通道没开时
+        // 10.7.0.1 不可达，阻塞式 connect 要等内核 SYN 重传完（约 75 秒）才返回，
+        // 主线程被占满，宿主就表现为整个界面冻住。现在两件事都挪出主线程。
+        Task.detached(priority: .userInitiated) {
+            let ok = IDeviceFFI.shared.prepare()
+            TraceLog.step("FFI 预加载：\(ok ? "可用" : "不可用")")
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            let probe = await self.tunnel.probe()
+            self.logger.log("[WrapPin] 通道探测：\(probe.label)", level: .info, tag: "tunnel")
+        }
+
         // 进页面默认定位一次，把地图落到自己当前位置
         focusOnUserLocation()
     }
@@ -446,7 +458,7 @@ public final class WrapPinViewModel: ObservableObject {
             lines.append("当前位置：未定位")
         }
 
-        let probe = tunnel.probe()
+        let probe = await tunnel.probe()
         lines.append("通道：\(probe.label)")
 
         // iOS 17+ 关键一步：设备靠 mDNS 广播 remotepairing 端口，不走固定端口。
@@ -480,14 +492,17 @@ public final class WrapPinViewModel: ObservableObject {
             lines.append("RSD：未导入配对文件，跳过")
         }
 
-        let link = LinkProbe.canConnect(host: TunnelController.loopbackHost,
-                                        port: TunnelController.remotePairingPort,
-                                        timeout: 1.0)
-        lines.append("49152：\(link.ok ? "可达" : link.reason)")
-        let lockdown = LinkProbe.canConnect(host: TunnelController.loopbackHost,
-                                            port: TunnelController.lockdownPort,
-                                            timeout: 1.0)
-        lines.append("62078：\(lockdown.ok ? "可达" : lockdown.reason)")
+        // v1.0.24：这两次 TCP 探测也丢到后台，避免点「刷新」时界面僵住。
+        let host = TunnelController.loopbackHost
+        let remotePort = TunnelController.remotePairingPort
+        let lockdownPort = TunnelController.lockdownPort
+        let ports = await Task.detached(priority: .userInitiated) { () -> (ok: Bool, reason: String, ok2: Bool, reason2: String) in
+            let link = LinkProbe.canConnect(host: host, port: remotePort, timeout: 1.0)
+            let lockdown = LinkProbe.canConnect(host: host, port: lockdownPort, timeout: 1.0)
+            return (link.ok, link.reason, lockdown.ok, lockdown.reason)
+        }.value
+        lines.append("49152：\(ports.ok ? "可达" : ports.reason)")
+        lines.append("62078：\(ports.ok2 ? "可达" : ports.reason2)")
         lines.append("会话状态：\(session.state.label)")
         if let error = session.lastError { lines.append("最近错误：\(error)") }
         lines.append("上次连接步骤：\(TraceLog.lastLine ?? "无")")

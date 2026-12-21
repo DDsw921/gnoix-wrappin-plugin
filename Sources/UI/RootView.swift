@@ -731,14 +731,15 @@ public struct RootView: View {
                         Image(systemName: "arrow.clockwise")
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 16) {
-                        Button { exportDiagnosticReport() } label: {
-                            Image(systemName: "square.and.arrow.up")
-                        }
-                        .accessibilityLabel("导出诊断 TXT")
-                        Button("完成") { vm.showStatusSheet = false }
+                // v1.0.24：导出图标与「完成」必须是同一组，否则 iOS 26 会把
+                // ToolbarItem 里的 HStack 拆成两颗各自带玻璃底的独立按钮，
+                // 看起来就是「右上角两个按钮分开」。ToolbarItemGroup 才会渲染成一个整体。
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button { exportDiagnosticReport() } label: {
+                        Image(systemName: "square.and.arrow.up")
                     }
+                    .accessibilityLabel("导出诊断 TXT")
+                    Button("完成") { vm.showStatusSheet = false }
                 }
             }
         }

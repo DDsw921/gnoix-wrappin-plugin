@@ -215,6 +215,12 @@ public enum LinkProbe {
 
     /// POSIX 连接探测：WrapPin 的「Run Connection Check」等价实现。
     /// 只验证「隧道是否把 10.7.0.1:49152 打通」，不会修改任何位置。
+    ///
+    /// v1.0.24 关键修复（宿主卡死根因）：
+    /// 之前用的是阻塞式 `connect()` + `SO_SNDTIMEO`，但 **`SO_SNDTIMEO` 只管 send，
+    /// 对 connect 完全无效**。回环通道没开时 10.7.0.1 是不可达地址，SYN 会被丢掉，
+    /// 阻塞式 connect 要等内核重传完（约 75 秒）才返回 —— 谁在主线程调它谁就冻住。
+    /// 现在改成「非阻塞 connect + poll 等超时」，最坏耗时被锁死在 timeout 内。
     public static func canConnect(host: String, port: UInt16, timeout: TimeInterval = 1.2) -> (ok: Bool, reason: String) {
         var addr = sockaddr_in()
         addr.sin_family = sa_family_t(AF_INET)
@@ -227,8 +233,9 @@ public enum LinkProbe {
         guard fd >= 0 else { return (false, "无法创建套接字") }
         defer { close(fd) }
 
-        var tv = timeval(tv_sec: Int(timeout), tv_usec: 0)
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        // 切成非阻塞：connect 立刻返回 EINPROGRESS，再由 poll 控制等待上限
+        let flags = fcntl(fd, F_GETFL, 0)
+        _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
 
         let result = withUnsafePointer(to: &addr) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { rebound in
@@ -237,6 +244,7 @@ public enum LinkProbe {
         }
 
         if result == 0 { return (true, "已连通 \(host):\(port)") }
+
         let code = errno
         if code == ECONNREFUSED {
             return (false, "\(host):\(port) 拒绝连接，隧道可能未把流量反射到本机")
@@ -244,6 +252,33 @@ public enum LinkProbe {
         if code == ETIMEDOUT {
             return (false, "连接 \(host):\(port) 超时，请确认回环隧道已连接")
         }
-        return (false, "连接失败（errno \(code)）")
+        guard code == EINPROGRESS || code == EALREADY else {
+            return (false, "连接失败（errno \(code)）")
+        }
+
+        // 至少等 50ms，避免 timeout 传 0 时直接判超时
+        let millis = Int32(max(50, timeout * 1000))
+        var descriptor = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+        let ready = poll(&descriptor, 1, millis)
+        if ready == 0 {
+            return (false, "连接 \(host):\(port) 超时（\(millis)ms），请确认回环隧道已连接")
+        }
+        if ready < 0 {
+            return (false, "连接 \(host):\(port) 探测失败（poll errno \(errno)）")
+        }
+
+        var soError: Int32 = 0
+        var length = socklen_t(MemoryLayout<Int32>.size)
+        guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &soError, &length) == 0 else {
+            return (false, "连接 \(host):\(port) 探测失败（getsockopt errno \(errno)）")
+        }
+        if soError == 0 { return (true, "已连通 \(host):\(port)") }
+        if soError == ECONNREFUSED {
+            return (false, "\(host):\(port) 拒绝连接，隧道可能未把流量反射到本机")
+        }
+        if soError == ETIMEDOUT || soError == EHOSTUNREACH || soError == ENETUNREACH {
+            return (false, "连接 \(host):\(port) 超时，请确认回环隧道已连接")
+        }
+        return (false, "连接失败（errno \(soError)）")
     }
 }
