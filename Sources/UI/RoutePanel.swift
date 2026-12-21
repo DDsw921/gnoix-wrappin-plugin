@@ -56,7 +56,10 @@ public struct RoutePanel: View {
             .padding(.horizontal, 14)
             .padding(.bottom, 14)
         }
-        .glassRounded(28)
+        .liquidGlassSurface(
+            in: RoundedRectangle(cornerRadius: 32, style: .continuous),
+            prominentShadow: true
+        )
     }
 
     // MARK: 标题行
