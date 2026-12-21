@@ -67,10 +67,15 @@ public enum RSDProbe {
             report.lines.append("  · \(note)")
         }
         report.lines.append(contentsOf: tunnel.locationServiceLines())
+        // v1.0.14：全量清单进诊断日志（可复制），不进 80 行上限的轨迹。
+        // 真机已确认有 85 个服务但没有 com.apple.dt.simulatelocation，
+        // 需要完整名字 + remoteXPC 标记才能定位 DVT service hub 的入口。
+        report.lines.append("完整服务清单（\(tunnel.services.count) 个）：")
+        report.lines.append(contentsOf: tunnel.allServiceLines())
         if let target = tunnel.port(of: "com.apple.dt.simulatelocation") {
             report.locationPort = target
         }
-        TraceLog.step("RSD 探测：隧道已建立，服务 \(tunnel.services.count) 个")
+        TraceLog.step("RSD 探测：隧道已建立，服务 \(tunnel.services.count) 个（清单见诊断日志）")
         return report
     }
 }

@@ -147,10 +147,12 @@ public final class RSDTunnel {
         }
         for peer in ordered where peer.port != 0 {
             let isSelf = mine.contains(peer.host) || peer.host == "127.0.0.1"
-            attempts.append(("127.0.0.1", peer.port, isSelf ? "本机回环 · \(peer.name)" : "本机回环（未确认归属）· \(peer.name)"))
+            // v1.0.14：真机实测 127.0.0.1:<port> 会 ConnectionReset(54)，
+            // 而 10.7.0.1:<port>（宿主回环通道反射）一次就通。先试回环通道。
             attempts.append((TunnelController.loopbackHost, peer.port, "回环通道 · \(peer.name)"))
+            attempts.append(("127.0.0.1", peer.port, isSelf ? "本机回环 · \(peer.name)" : "本机回环（未确认归属）· \(peer.name)"))
             // sharedSockaddr 只填 IPv4，IPv6 链路本地塞进去会变成 0.0.0.0
-            if !peer.host.isEmpty, peer.host.contains("."), peer.host != "127.0.0.1" {
+            if !peer.host.isEmpty, peer.host.contains("."), peer.host != "127.0.0.1", peer.host != TunnelController.loopbackHost {
                 attempts.append((peer.host, peer.port, (isSelf ? "本机地址" : "广播地址") + " · \(peer.name)"))
             }
         }
@@ -245,6 +247,20 @@ public final class RSDTunnel {
         }
         return hits.map { service in
             "  \(service.name) : \(service.port)\(service.remoteXPC ? " (remoteXPC)" : "") ent=\(service.entitlement)"
+        }
+    }
+
+    /// 完整服务清单（v1.0.14）。
+    ///
+    /// 真机已经证明 RPPairing 隧道能拿到 85 个服务，但没有
+    /// `com.apple.dt.simulatelocation`——WrapPin 实际走的是 DVT service hub 里的
+    /// `com.apple.instruments.server.services.LocationSimulation`。
+    /// 要知道这台设备上 DVT hub 到底叫什么、是不是 remoteXPC，必须看全量清单。
+    /// 放进「诊断日志」而不是轨迹（轨迹只有 80 行上限，会被刷掉）。
+    public func allServiceLines() -> [String] {
+        if services.isEmpty { return ["服务清单为空"] }
+        return services.map { service in
+            "  \(service.name) : \(service.port)\(service.remoteXPC ? " [remoteXPC]" : "")"
         }
     }
 
@@ -398,6 +414,7 @@ public final class RSDLocationLink: DeviceLink {
             var message = "设备没有可直连的 com.apple.dt.simulatelocation 服务"
             message += "\n隧道：\(tunnel.endpointText)"
             message += "\n" + tunnel.locationServiceLines().joined(separator: "\n")
+            message += "\n完整服务清单见「连接状态」→ 诊断日志（可点复制）"
             throw IDeviceError(code: -1, subCode: 0, message: message)
         }
         TraceLog.step("RSD：定位服务端口 \(svcPort)")
