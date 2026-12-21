@@ -100,13 +100,15 @@ private enum DTXAux {
         return wrap(body)
     }
 
-    /// `_requestChannelWithCode:identifier:` 专用：PInt32 + PBuf
+    /// `_requestChannelWithCode:identifier:` 专用：PDict({PNull: [PInt32(code), PBuf(archive)]})
+    /// 对照 pymobiledevice3 的 `MessageAux.build([PInt32(code), identifier])`：
+    /// 每个参数都带一次 PNull 键，PInt32 本身没有 PNull 前缀。
     static func int32ThenBuffer(_ code: Int32, _ buffer: Data) -> Data {
         var body = Data()
-        dtxAppendU32(10, to: &body)                     // PNull
+        dtxAppendU32(10, to: &body)                     // PNull（第 1 个参数 key）
         dtxAppendU32(3, to: &body)                      // PInt32
         dtxAppendU32(UInt32(bitPattern: code), to: &body)
-        dtxAppendU32(10, to: &body)                     // PNull
+        dtxAppendU32(10, to: &body)                     // PNull（第 2 个参数 key）
         dtxAppendU32(2, to: &body)                      // PBuf
         dtxAppendU32(UInt32(buffer.count), to: &body)
         body.append(buffer)
@@ -252,8 +254,7 @@ public final class DTXSession {
             let incoming = try readFrame()
             TraceLog.step("DTX：握手 6/6 收到帧 type=\(incoming.type.rawValue) id=\(incoming.identifier)")
             try ackIfNeeded(incoming)
-            guard incoming.conversationIndex == 0, incoming.channelCode == 0 else { continue }
-            let selector = Self.archivedSelector(incoming.payload) ?? "未知消息"
+            guard let selector = Self.archivedSelector(incoming.payload) else { continue }
             TraceLog.step("DTX：设备公告 \(selector)")
             guard selector == Self.selectorCapabilities else { continue }
             TraceLog.step("DTX：能力握手完成")
@@ -447,16 +448,25 @@ public final class DTXSession {
             throw IDeviceError(code: -1, subCode: 0,
                                message: "DTX：异常分片信息 count=\(count) dataSize=\(dataSize)")
         }
-        var body = try recvExact(dataSize)
-        // 多分片时后续分片直接拼在 body 之后
-        if count > 1 {
-            for _ in 1..<count {
+        // 多分片重组（对照 pymobiledevice3/dtx/DEVELOPMENT.md）：
+        // 首片 index=0 的 data_size 是「整条消息的装配总长」，首片不带 body；
+        // 后续 count-1 片各自带 32 B 片头 + 本片 body，按到达顺序拼接。
+        var body = Data()
+        if count == 1 {
+            body = try recvExact(dataSize)
+        } else {
+            body.reserveCapacity(dataSize)
+            for index in 1..<count {
                 let nextHeader = try recvExact(Int(DTXFrame.headerSize))
                 guard dtxReadU32(nextHeader, 0) == DTXFrame.magic else {
-                    throw IDeviceError(code: -1, subCode: 0, message: "DTX：后续分片 magic 错误")
+                    throw IDeviceError(code: -1, subCode: 0, message: "DTX：后续分片 \(index)/\(count) magic 错误")
                 }
                 let partSize = Int(dtxReadU32(nextHeader, 12))
                 body.append(try recvExact(partSize))
+            }
+            guard body.count == dataSize else {
+                throw IDeviceError(code: -1, subCode: 0,
+                                   message: "DTX：分片装配长度不一致 期望=\(dataSize) 实得=\(body.count) count=\(count)")
             }
         }
 
@@ -464,14 +474,23 @@ public final class DTXSession {
             throw IDeviceError(code: -1, subCode: 0,
                                message: String(format: "DTX：未知消息类型 0x%02x", body[0]))
         }
-        let auxSize = Int(dtxReadU32(body, 8))
-        let totalSize = Int(dtxReadU32(body, 12))
+        // 16 B payload header（小端）：
+        //   [0] msg_type, [1] flags_a, [2] flags_b, [3] reserved,
+        //   [4..8) aux_size u32, [8..12) total_size u32 (aux + payload), [12..16) flags u32
+        // v1.0.18 误从偏移 8/12 读取，把 total_size 当 aux_size、flags 当 total_size，
+        // 于是真机回 8941 B capabilities 时报「aux=8925 total=0」。v1.0.19 修正为 4/8。
+        let auxSize = Int(dtxReadU32(body, 4))
+        let totalSize = Int(dtxReadU32(body, 8))
+        TraceLog.step("DTX：← 帧解析 type=\(type.rawValue) id=\(identifier) conv=\(conversation) ch=\(channel) flags=\(flags) aux=\(auxSize) total=\(totalSize) body=\(body.count)")
         guard totalSize <= body.count - 16, auxSize <= totalSize else {
             throw IDeviceError(code: -1, subCode: 0,
                                message: "DTX：载荷长度不一致 aux=\(auxSize) total=\(totalSize) body=\(body.count)")
         }
         let aux = body.subdata(in: 16..<(16 + auxSize))
         let payload = body.subdata(in: (16 + auxSize)..<(16 + totalSize))
+        if let selector = Self.archivedSelector(payload) {
+            TraceLog.step("DTX：← selector \(selector)（payload \(payload.count) B）")
+        }
         return DTXFrame(identifier: identifier,
                         conversationIndex: conversation,
                         channelCode: channel,
