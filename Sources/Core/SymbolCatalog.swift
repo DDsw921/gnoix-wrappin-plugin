@@ -35,6 +35,21 @@ public enum SymbolCatalog {
             "tunnel_create_usb",
             "tunnel_pair_usb",
         ],
+        // CoreDeviceProxy：宿主自己建隧道走的就是这条（lockdown provider 直连，
+        // 不需要 mDNS、不需要 RPPairing）。heartbeat_* 是「网络 host」连接的保活必需件。
+        "coredevice": [
+            "core_device_proxy_connect",
+            "core_device_proxy_create_tcp_adapter",
+            "core_device_proxy_get_client_parameters",
+            "core_device_proxy_get_server_address",
+            "core_device_proxy_get_server_rsd_port",
+            "heartbeat_client_free",
+            "heartbeat_connect",
+            "heartbeat_connect_rsd",
+            "heartbeat_get_marco",
+            "heartbeat_send_polo",
+            "tunnel_create_usb",
+        ],
         "tcp_provider": [
             "idevice_provider_free",
             "idevice_provider_get_pairing_file",
@@ -660,6 +675,10 @@ public enum SymbolCatalog {
             "idevice_tcp_provider_new",
             "idevice_provider_free",
         ],
+        "coredevice": [
+            "tunnel_create_usb",
+            "heartbeat_connect",
+        ],
         "lockdown": [
             "lockdownd_connect",
             "lockdownd_start_service",
@@ -701,7 +720,7 @@ public enum SymbolCatalog {
 
     /// 判定顺序（报告里也按这个顺序展示）。
     public static let order: [String] = [
-        "core", "pairing", "rsd_stream", "tcp_provider", "lockdown",
+        "core", "pairing", "coredevice", "rsd_stream", "tcp_provider", "lockdown",
         "rsd", "remote_server", "location_sim", "lockdown_sim", "plist",
     ]
 }

@@ -65,6 +65,10 @@ typealias FnErrTunnelCreate = @convention(c) (
 typealias FnErrHandleHandle = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, UnsafeMutablePointer<UnsafeMutableRawPointer?>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
 typealias FnErrHandleHandle2 = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
 typealias FnErrHandleOut = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutablePointer<UnsafeMutableRawPointer?>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
+/// 一个句柄进、两个句柄出（tunnel_create_usb：provider → adapter + handshake）
+typealias FnErrHandleOutOut = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutablePointer<UnsafeMutableRawPointer?>?, UnsafeMutablePointer<UnsafeMutableRawPointer?>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
+/// heartbeat_get_marco(client, interval, out new_interval)
+typealias FnHeartbeatGetMarco = @convention(c) (UnsafeMutableRawPointer?, UInt64, UnsafeMutablePointer<UInt64>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
 typealias FnErrSet = @convention(c) (UnsafeMutableRawPointer?, Double, Double) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
 typealias FnErrSetStrings = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> UnsafeMutablePointer<IdeviceFfiErrorC>?
 
@@ -106,6 +110,13 @@ struct IDeviceSymbols {
     var tunnelCreateRPPairing: FnErrTunnelCreate?
     var adapterFree: FnVoidHandle?
     var rsdHandshakeFree: FnVoidHandle?
+
+    // CoreDeviceProxy 隧道（不依赖 mDNS：lockdown provider → CoreDeviceProxy → adapter + handshake）
+    var tunnelCreateUSB: FnErrHandleOutOut?
+    var heartbeatConnect: FnErrHandleOut?
+    var heartbeatGetMarco: FnHeartbeatGetMarco?
+    var heartbeatSendPolo: FnErrVoidHandle?
+    var heartbeatClientFree: FnVoidHandle?
 
     // RSD 隧道内的裸流读写
     var adapterConnect: FnErrAdapterConnect?
@@ -173,6 +184,8 @@ public struct IDeviceCapabilities {
     public var canBuildTunnel: Bool { availableGroups.contains("pairing") && availableGroups.contains("core") }
     /// RSD 隧道内的服务直连可用（adapter_connect + rsd_get_services）
     public var canUseRSDStream: Bool { canBuildTunnel && availableGroups.contains("rsd_stream") }
+    /// CoreDeviceProxy 隧道可用：不依赖 mDNS，lockdown provider 直连就能建 adapter + handshake
+    public var canUseCoreDeviceTunnel: Bool { availableGroups.contains("coredevice") }
     public var canUseLockdown: Bool {
         canBuildTunnel && availableGroups.contains("tcp_provider") && availableGroups.contains("lockdown")
     }
@@ -311,8 +324,14 @@ public final class IDeviceFFI {
         s.adapterFree = sym("adapter_free").map { unsafeBitCast($0, to: FnVoidHandle.self) }
         s.rsdHandshakeFree = sym("rsd_handshake_free").map { unsafeBitCast($0, to: FnVoidHandle.self) }
 
-        s.adapterConnect = sym("adapter_connect").map { unsafeBitCast($0, to: FnErrAdapterConnect.self) }
-        s.adapterSend = sym("adapter_send").map { unsafeBitCast($0, to: FnErrSend.self) }
+        // CoreDeviceProxy：宿主 SideFFI 用的就是这条（tunnel_create_usb + heartbeat）
+        s.tunnelCreateUSB = sym("tunnel_create_usb").map { unsafeBitCast($0, to: FnErrHandleOutOut.self) }
+        s.heartbeatConnect = sym("heartbeat_connect").map { unsafeBitCast($0, to: FnErrHandleOut.self) }
+        s.heartbeatGetMarco = sym("heartbeat_get_marco").map { unsafeBitCast($0, to: FnHeartbeatGetMarco.self) }
+        s.heartbeatSendPolo = sym("heartbeat_send_polo").map { unsafeBitCast($0, to: FnErrVoidHandle.self) }
+        s.heartbeatClientFree = sym("heartbeat_client_free").map { unsafeBitCast($0, to: FnVoidHandle.self) }
+
+        s.adapterConnect = sym("adapter_connect").map { unsafeBitCast($0, to: FnErrAdapterConnect.self) }        s.adapterSend = sym("adapter_send").map { unsafeBitCast($0, to: FnErrSend.self) }
         s.adapterRecv = sym("adapter_recv").map { unsafeBitCast($0, to: FnErrRecv.self) }
         s.adapterStreamClose = sym("adapter_stream_close").map { unsafeBitCast($0, to: FnErrVoidHandle.self) }
         s.adapterClose = sym("adapter_close").map { unsafeBitCast($0, to: FnErrVoidHandle.self) }
@@ -416,6 +435,9 @@ public final class IDeviceFFI {
         lines.append(caps.canUseLockdown
                      ? "自建协议前提：满足（provider + lockdownd 齐备）"
                      : "自建协议前提：不足")
+        lines.append(caps.canUseCoreDeviceTunnel
+                     ? "CoreDeviceProxy 隧道：可用（tunnel_create_usb + heartbeat，不需要 mDNS）"
+                     : "CoreDeviceProxy 隧道：不可用（缺 tunnel_create_usb 或 heartbeat_connect）")
         return lines.joined(separator: "\n")
     }
 }

@@ -4,9 +4,17 @@
 //
 //  走 RSD 的定位模拟链路（iOS 17+ 唯一可行的路）。
 //
-//  完整链路：
+//  完整链路（两条路线共用后半段）：
+//
+//   路线 A（默认，v1.0.11 起）：CoreDeviceProxy，不依赖 mDNS
+//      lockdown provider(10.7.0.1:62078) + Marco/Polo 保活
+//      tunnel_create_usb(provider)          → adapter + handshake
+//
+//   路线 B（兜底）：mDNS + RPPairing
 //      Bonjour 找 _remotepairing._tcp      → 拿到动态端口
 //      tunnel_create_rppairing(该端口)      → adapter + handshake（RSD 隧道）
+//
+//   共用后半段：
 //      rsd_get_services(handshake)          → 服务清单（含端口）
 //      找到 com.apple.dt.simulatelocation   → adapter_connect(adapter, port)
 //      adapter_send 写命令帧                → 设备位置被改
@@ -42,7 +50,12 @@ public final class RSDTunnel {
     public private(set) var endpointText = ""
     public private(set) var services: [Service] = []
     /// 建链过程的人话记录，失败时拼进错误文案。
-    public private(set) var notes: [String] = []
+    public internal(set) var notes: [String] = []
+
+    /// CoreDeviceProxy 路线用的 Marco/Polo 保活（RPPairing 路线为 nil）
+    var heartbeat: HeartbeatKeeper?
+    /// provider 只保引用不释放：失败路径上 Rust Drop 会 abort
+    var retainedProvider: UnsafeMutableRawPointer?
 
     private let ffi = IDeviceFFI.shared
 
@@ -72,7 +85,24 @@ public final class RSDTunnel {
         let ffi = IDeviceFFI.shared
         lastFailure = ""
 
-        guard let symbols = try? ffi.sharedSymbols(), let tunnel = symbols.tunnelCreateRPPairing else {
+        guard let symbols = try? ffi.sharedSymbols() else {
+            lastFailure = "IDevice.framework 符号不可用"
+            return nil
+        }
+
+        // 先走 CoreDeviceProxy：确定性路径，不看 mDNS 脸色。
+        // 宿主自己的建链（SideFFI → tunnel_create_usb）也是这一条。
+        if let core = CoreDeviceTunnel.open(symbols: symbols,
+                                           pairing: pairing,
+                                           host: TunnelController.loopbackHost,
+                                           port: TunnelController.lockdownPort,
+                                           hostname: hostname) {
+            TraceLog.step("RSD：隧道已建立（CoreDeviceProxy）")
+            return core
+        }
+        TraceLog.step("RSD：CoreDeviceProxy 未成，退回 mDNS + RPPairing")
+
+        guard let tunnel = symbols.tunnelCreateRPPairing else {
             lastFailure = "宿主未导出 tunnel_create_rppairing"
             return nil
         }
@@ -93,9 +123,14 @@ public final class RSDTunnel {
         }
 
         if attempts.isEmpty {
-            lastFailure = peers.isEmpty
+            let coreNotes = CoreDeviceTunnel.lastFailure
+            var message = peers.isEmpty
                 ? "没有搜到 _remotepairing._tcp 广播（设备可能没开开发者模式，或 mDNS 被拦）"
                 : "搜到了广播但解析不出端口"
+            if !coreNotes.isEmpty {
+                message += "\nCoreDeviceProxy 也没成：\n" + coreNotes
+            }
+            lastFailure = message
             TraceLog.step("RSD：\(lastFailure)")
             return nil
         }
@@ -136,7 +171,7 @@ public final class RSDTunnel {
 
     // MARK: 服务清单
 
-    private func loadServices() {
+    func loadServices() {
         guard let handshake, let getServices = symbols.rsdGetServices else {
             notes.append("宿主未导出 rsd_get_services")
             return
@@ -266,6 +301,9 @@ public final class RSDTunnel {
             TraceLog.step("RSD：服务流已关闭（保留隧道句柄）")
         }
     }
+
+    /// 心跳状态（诊断面板直接展示；nil = 这条路线不需要心跳）
+    public var heartbeatSummary: String? { heartbeat?.summary }
 
     public var isOpen: Bool { adapter != nil && handshake != nil }
 }

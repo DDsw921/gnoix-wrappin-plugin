@@ -34,6 +34,9 @@ public final class SelfMadeLocationSimulation: DeviceLink {
     private var fd: Int32 = -1
     private var servicePort: UInt16 = 0
     private var deviceHost: String = ""
+    /// Marco/Polo 保活：宿主回环通道过来的 lockdownd 被当成「网络 host」，
+    /// 不回答心跳就会在服务调用中途被挂断（现象就是 errno 32 Broken pipe）。
+    private var heartbeat: HeartbeatKeeper?
 
     /// 读到的设备信息，仅用于诊断展示。
     public private(set) var productVersion: String?
@@ -83,6 +86,24 @@ public final class SelfMadeLocationSimulation: DeviceLink {
         }
         provider = prov
         TraceLog.step("① provider 就绪")
+
+        // 1.5 Marco/Polo 保活（缺了它，后面的 start_service 会被对端挂断）
+        if let connectHeartbeat = symbols.heartbeatConnect,
+           let getMarco = symbols.heartbeatGetMarco,
+           let sendPolo = symbols.heartbeatSendPolo {
+            var hbClient: UnsafeMutableRawPointer?
+            TraceLog.step("①b heartbeat_connect")
+            if let hbError = connectHeartbeat(prov, &hbClient) {
+                TraceLog.step("①b 心跳失败：\(ffi.sharedDescribe(hbError) ?? "未知")")
+            } else if let hbClient {
+                let keeper = HeartbeatKeeper(client: hbClient, getMarco: getMarco, sendPolo: sendPolo)
+                keeper.start()
+                heartbeat = keeper
+                TraceLog.step("①b 心跳线程已启动")
+            }
+        } else {
+            TraceLog.step("①b 宿主缺心跳符号，跳过")
+        }
 
         // 2. lockdownd client
         var lockClient: UnsafeMutableRawPointer?
@@ -206,6 +227,8 @@ public final class SelfMadeLocationSimulation: DeviceLink {
         if client != nil || provider != nil {
             TraceLog.step("断开：保留 FFI 句柄（不释放，避免 Rust Drop 崩溃）")
         }
+        heartbeat?.stop()
+        heartbeat = nil
         client = nil
         provider = nil
     }

@@ -56,8 +56,12 @@ public struct RPPeer: Sendable {
 public enum RemotePairingBrowser {
 
     /// 与宿主 Info.plist 的 NSBonjourServices 对齐：
-    /// `_remotepairing._tcp` 是 iOS 17+ 的 RSD 入口，`_remoted._tcp` 是 macOS 那一套。
-    public static let serviceTypes = ["_remotepairing._tcp", "_remoted._tcp"]
+    /// `_remotepairing._tcp` 是 iOS 17+ 的 RSD 入口。
+    ///
+    /// 只保留这一个：`_remoted._tcp` 是 macOS 那一套，宿主 plist 里并没有声明它，
+    /// 浏览未声明的类型会被系统按策略直接拒掉（PolicyDenied），既拿不到结果，
+    /// 又会在诊断里多出一条噪音，反而掩盖真正的问题。
+    public static let serviceTypes = ["_remotepairing._tcp"]
 
     private static let queue = DispatchQueue(label: "wrappin.rpp.browse", qos: .userInitiated)
 
@@ -94,6 +98,19 @@ public enum RemotePairingBrowser {
             let params = NWParameters.tcp
             params.includePeerToPeer = true
             let browser = NWBrowser(for: .bonjour(type: type, domain: nil), using: params)
+            // 浏览失败（本地网络权限被拒 / NSBonjourServices 没声明该类型）时
+            // browseResultsChangedHandler 一次都不会被调用，结果就是「0 条广播」，
+            // 光看结果分不出「没设备」还是「没权限」。这里把状态和错误原样记下来。
+            browser.stateUpdateHandler = { state in
+                switch state {
+                case .failed(let error):
+                    TraceLog.step("mDNS：\(type) 浏览失败 \(error)")
+                case .waiting(let error):
+                    TraceLog.step("mDNS：\(type) 等待中 \(error)")
+                default:
+                    break
+                }
+            }
             browser.browseResultsChangedHandler = { results, _ in
                 for result in results {
                     var txt: [String: String] = [:]
