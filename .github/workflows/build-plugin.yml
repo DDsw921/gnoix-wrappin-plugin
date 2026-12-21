@@ -55,7 +55,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .ci/gnoix/build
-          key: pluginkit-${{ env.GNOIX_REF }}-v1
+          key: pluginkit-${{ env.GNOIX_REF }}-v2
 
       - name: 编译 + 打包
         run: |

@@ -31,7 +31,7 @@ echo "=============================================="
 command -v xcodebuild >/dev/null || { echo "✗ 没有 xcodebuild，先装 Xcode。" >&2; exit 2; }
 command -v pod >/dev/null || { echo "✗ 没有 CocoaPods。执行：brew install cocoapods" >&2; exit 2; }
 
-if [[ ! -d "$FW_DIR/GnoixPluginKit.framework" ]]; then
+if [[ ! -f "$FW_DIR/GnoixPluginKit.framework/GnoixPluginKit" ]]; then
   echo
   echo "→ [1/4] 拉取 Gnoix 源码（只取 PluginKit）"
   if [[ ! -d "$WORK/.git" ]]; then
@@ -47,6 +47,20 @@ if [[ ! -d "$FW_DIR/GnoixPluginKit.framework" ]]; then
 
   echo
   echo "→ [3/4] 编译 GnoixPluginKit.framework"
+  echo "  a) 先构建 CocoaPods 依赖（契约层 import Kingfisher，单独 -target 不会带上它）"
+  (cd "$WORK" && xcodebuild \
+    -project Pods/Pods.xcodeproj \
+    -alltargets \
+    -configuration Release \
+    -sdk iphoneos \
+    -destination 'generic/platform=iOS' \
+    SYMROOT="$WORK/build" \
+    CODE_SIGNING_ALLOWED=NO \
+    CODE_SIGNING_REQUIRED=NO \
+    CODE_SIGN_IDENTITY="" \
+    build)
+
+  echo "  b) 再构建宿主契约层"
   (cd "$WORK" && xcodebuild \
     -project Gnoix.xcodeproj \
     -target GnoixPluginKit \
@@ -60,7 +74,7 @@ if [[ ! -d "$FW_DIR/GnoixPluginKit.framework" ]]; then
     DEVELOPMENT_TEAM="" \
     build)
 
-  [[ -d "$FW_DIR/GnoixPluginKit.framework" ]] || { echo "✗ 契约层没编出来：$FW_DIR" >&2; exit 2; }
+  [[ -f "$FW_DIR/GnoixPluginKit.framework/GnoixPluginKit" ]] || { echo "✗ 契约层没编出来：$FW_DIR" >&2; exit 2; }
 else
   echo "→ 复用已编好的契约层：$FW_DIR/GnoixPluginKit.framework"
 fi
