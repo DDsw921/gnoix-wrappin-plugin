@@ -53,6 +53,18 @@ public final class SelfMadeLocationSimulation: DeviceLink {
     public func connect(pairing: Data, host: String, port: UInt16, hostname: String) throws {
         disconnect()
         TraceLog.step("自建协议：开始连接 \(host):\(port)")
+
+        // v1.0.23 防闪退：62078 不可达时**绝不能**调 lockdownd_connect。
+        // 真机实测（19:39:19.563 停在「② 调 lockdownd_connect」）：回环通道离线时
+        // Rust 侧 provider 内部状态是坏的，connect 不是返回 error 而是直接 abort 宿主。
+        // 所以先用 POSIX 探一次，不通就干净地抛错。
+        let reachable = LinkProbe.canConnect(host: host, port: port, timeout: 0.8)
+        guard reachable.ok else {
+            TraceLog.step("自建协议：\(reachable.reason)，跳过 FFI 调用")
+            throw IDeviceError(code: -1, subCode: 0,
+                               message: "回环通道未就绪：\(reachable.reason)")
+        }
+
         let symbols = try ffi.sharedSymbols()
         self.symbols = symbols
         self.deviceHost = host

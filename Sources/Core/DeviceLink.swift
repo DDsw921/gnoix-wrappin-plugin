@@ -151,6 +151,17 @@ public final class AutoDeviceLink: DeviceLink {
                 continue
             }
 
+            // v1.0.23 防闪退：经典 lockdown 两条路都要求 10.7.0.1:62078 真的可达。
+            // 回环扩展离线时 Rust FFI 的 lockdownd_connect 会直接 abort 宿主，
+            // 而不是返回错误码，所以先在门外探一次。
+            if kind == .lockdownRaw || kind == .lockdown {
+                let probe = LinkProbe.canConnect(host: host, port: Self.lockdownPort, timeout: 0.8)
+                if !probe.ok {
+                    failures.append("回环通道未就绪：\(probe.reason)")
+                    continue
+                }
+            }
+
             let link = Self.make(kind)
             // DVT 走 remoted(49152)，lockdown 走 62078，RSD 自己靠 mDNS 现查端口
             let targetPort = kind == .dvt ? Self.remotePort : Self.lockdownPort

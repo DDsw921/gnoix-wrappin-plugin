@@ -81,7 +81,7 @@ public final class LocationSession: ObservableObject {
         let tunnelState = await tunnel.ensureReady()
         self.tunnelState = tunnelState
         guard tunnelState.isReady else {
-            fail(tunnelState.label)
+            fail("回环通道未就绪：\(tunnelState.label)")
             return
         }
 
@@ -123,7 +123,7 @@ public final class LocationSession: ObservableObject {
         let tunnelState = await tunnel.ensureReady()
         self.tunnelState = tunnelState
         guard tunnelState.isReady else {
-            fail(tunnelState.label)
+            fail("回环通道未就绪：\(tunnelState.label)")
             return
         }
 

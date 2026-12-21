@@ -60,6 +60,10 @@ public final class WrapPinViewModel: ObservableObject {
     @Published public var showStatusSheet = false
     @Published public var pairingRecord: PairingRecord?
     @Published public var diagnostics: String = ""
+    /// 当前正在模拟的地点名（用于「当前使用 X。更新后将移动到 Y。」文案）
+    @Published public var activePlaceName: String?
+    /// 本地回环通道（LocalDevVPN / 宿主回环扩展）没就绪时的提示面板
+    @Published public var showLoopbackSheet = false
     /// 上一次运行是否死在连接过程中（崩溃后重开 App 时能提示死在哪一步）。
     @Published public var previousCrash: String? = TraceLog.crashedMidway
     @Published public var keepAliveEnabled: Bool
@@ -91,7 +95,15 @@ public final class WrapPinViewModel: ObservableObject {
 
         // 把会话状态转发给视图（LocationSession 自身也是 ObservableObject，这里做一次桥接）
         session.objectWillChange
-            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.objectWillChange.send()
+                // objectWillChange 在属性写入前发出，延一拍再看 lastError 才是新值
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.session.state.isActive else { return }
+                    self.showLoopbackIfNeeded()
+                }
+            }
             .store(in: &cancellables)
     }
 
@@ -247,7 +259,10 @@ public final class WrapPinViewModel: ObservableObject {
         Task {
             await session.startFixed(place)
             if session.state.isActive {
+                activePlaceName = place.displayTitle
                 favourites.recordHistory(name: place.name, coordinate: place.coordinate)
+            } else {
+                showLoopbackIfNeeded()
             }
         }
     }
@@ -258,13 +273,47 @@ public final class WrapPinViewModel: ObservableObject {
         guard let place = selectedPlace else { return }
         await session.startFixed(place)
         if session.state.isActive {
+            activePlaceName = place.displayTitle
             favourites.recordHistory(name: place.displayTitle, coordinate: place.coordinate)
+        } else {
+            showLoopbackIfNeeded()
         }
     }
 
     public func moveActiveSessionToSelection() {
         guard let place = selectedPlace else { return }
         session.moveTo(place)
+        if session.state.isActive { activePlaceName = place.displayTitle }
+    }
+
+    /// 已模拟中、且选中点与当前模拟点不是同一个位置 → 主按钮显示「更换模拟位置」。
+    public var isSimulatingSelection: Bool {
+        guard session.state.isActive, let place = selectedPlace else { return false }
+        // 会话激活但拿不到当前点：按「可更换」处理，别把按钮锁死
+        guard let current = session.current else { return true }
+        return GeoMath.distance(from: current.deviceCoordinate,
+                                to: place.coordinate.deviceCoordinate) > 5
+    }
+
+    /// 通道/会话失败时，若根因是本地回环 App 没开，就弹提示面板（而不是只留一行红字）。
+    private func showLoopbackIfNeeded() {
+        guard !showLoopbackSheet else { return }
+        let text = session.lastError ?? ""
+        let hint = text.contains("回环") || text.contains("62078") || text.contains("49152")
+            || text.contains("utun") || text.contains("隧道")
+        guard hint else { return }
+        TraceLog.step("提示：本地回环通道未就绪，等待用户打开 LocalDevVPN")
+        showLoopbackSheet = true
+    }
+
+    /// 提示面板里的「重试检测」：重新探一遍通道，通了就关面板。
+    public func retryLoopbackChannel() async -> Bool {
+        let state = await tunnel.ensureReady()
+        if state.isReady {
+            showLoopbackSheet = false
+            return true
+        }
+        return false
     }
 
     // MARK: 路线编排
@@ -364,6 +413,7 @@ public final class WrapPinViewModel: ObservableObject {
 
     public func stopAndRestore() async {
         await session.stopAndRestore()
+        activePlaceName = nil
     }
 
     public func togglePause() {

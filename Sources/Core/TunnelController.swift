@@ -98,9 +98,18 @@ public final class TunnelController {
             RemotePairingBrowser.discover()
         }.value
         if let first = peers.first {
-            state = .connected("remotepairing \(first.port) 已广播，无需回环通道")
-            logger.log("[WrapPin] 命中设备广播：\(first.display)", level: .info, tag: "tunnel")
-            return state
+            // v1.0.23：广播存在 ≠ 能连。回环扩展离线时设备仍会广播（常只给 ::1），
+            // 这里必须真探一次端口，否则会把「没开回环 App」误判成就绪，
+            // 一路跌到经典 lockdown 分支去调 lockdownd_connect 而闪退。
+            let loopbackOK = LinkProbe.canConnect(host: Self.loopbackHost, port: first.port, timeout: 0.6).ok
+            let directOK = LinkProbe.canConnect(host: first.host, port: first.port, timeout: 0.6).ok
+            if loopbackOK || directOK {
+                state = .connected("remotepairing \(first.port) 已广播，无需回环通道")
+                logger.log("[WrapPin] 命中设备广播：\(first.display)", level: .info, tag: "tunnel")
+                return state
+            }
+            logger.log("[WrapPin] 命中广播但端口不可连（\(first.display)），继续尝试回环扩展",
+                       level: .warn, tag: "tunnel")
         }
 
         let current = probe()

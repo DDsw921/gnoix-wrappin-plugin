@@ -25,6 +25,9 @@ public struct RootView: View {
     @State private var didCopyCoordinate = false
     /// 路线模式：点「地图选点」后为 true，提示可以在地图上取点。
     @State private var routePicking = false
+    /// 回环提示面板里的检测状态
+    @State private var checkingLoopback = false
+    @State private var loopbackMessage = "正在检测这台 iPhone…"
 
     public init(vm: WrapPinViewModel) {
         self.vm = vm
@@ -50,6 +53,7 @@ public struct RootView: View {
                 }
             }
             .sheet(isPresented: $vm.showStatusSheet) { statusSheet }
+            .sheet(isPresented: $vm.showLoopbackSheet) { loopbackSheet }
         }
     }
 
@@ -452,7 +456,7 @@ public struct RootView: View {
             Button {
                 Task {
                     if vm.session.state.isActive {
-                        await vm.stopAndRestore()
+                        vm.moveActiveSessionToSelection()
                     } else {
                         await vm.startFixedAtSelection()
                     }
@@ -462,7 +466,8 @@ public struct RootView: View {
                     if vm.session.state.isBusy {
                         ProgressView().tint(.white)
                     } else {
-                        Image(systemName: vm.session.state.isActive ? "stop.fill" : "location.north.fill")
+                        Image(systemName: vm.session.state.isActive
+                              ? "arrow.triangle.2.circlepath" : "location.north.fill")
                             .font(.system(size: 15, weight: .semibold))
                     }
                     Text(primaryActionTitle).font(.system(size: 16, weight: .semibold))
@@ -470,17 +475,34 @@ public struct RootView: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: 50)
                 .foregroundStyle(.white)
-                .background(
-                    vm.session.state.isActive ? Color.red : Color.accentColor,
-                    in: RoundedRectangle(cornerRadius: 25, style: .continuous)
-                )
+                .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 25, style: .continuous))
+                .opacity(vm.session.state.isActive && !vm.isSimulatingSelection ? 0.5 : 1)
             }
             .buttonStyle(.plain)
-            .disabled(vm.session.state.isBusy)
+            .disabled(vm.session.state.isBusy
+                      || (vm.session.state.isActive && !vm.isSimulatingSelection))
 
             HStack(spacing: 10) {
                 previewButton("预览步行", icon: "figure.walk", kind: .walking)
                 previewButton("预览驾车", icon: "car.fill", kind: .driving)
+            }
+
+            if vm.session.state.isActive {
+                Button {
+                    Task { await vm.stopAndRestore() }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "stop.fill").font(.system(size: 13))
+                        Text("停止模拟并恢复").font(.system(size: 14, weight: .medium))
+                    }
+                    .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(Color.red.opacity(0.12),
+                                in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(vm.session.state.isBusy)
             }
 
             if let error = vm.session.lastError {
@@ -489,6 +511,11 @@ public struct RootView: View {
                     .foregroundStyle(.red)
                     .multilineTextAlignment(.center)
                     .lineLimit(3)
+            } else if vm.session.state.isActive {
+                Text(statusFooterText)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
             } else {
                 Text("准备好后即可开始。停止后会恢复这台 iPhone 的真实位置。")
                     .font(.system(size: 11.5))
@@ -514,6 +541,117 @@ public struct RootView: View {
             .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         }
         .buttonStyle(.plain)
+    }
+
+    // MARK: 本地回环通道提示
+
+    /// 没开 LocalDevVPN / 宿主回环扩展时的提示面板（对齐 WrapPin 的引导样式）。
+    private var loopbackSheet: some View {
+        VStack(spacing: 0) {
+            Capsule()
+                .fill(Color.secondary.opacity(0.28))
+                .frame(width: 36, height: 5)
+                .padding(.top, 8)
+
+            Spacer(minLength: 18)
+
+            ZStack {
+                Circle()
+                    .fill(
+                        LinearGradient(colors: [Color(red: 0.36, green: 0.55, blue: 1.0),
+                                                Color(red: 0.20, green: 0.40, blue: 0.95)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                    )
+                    .frame(width: 76, height: 76)
+                Image(systemName: "wifi")
+                    .font(.system(size: 30, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+
+            Text("需要本地回环通道")
+                .font(.system(size: 22, weight: .semibold))
+                .padding(.top, 18)
+
+            Text("插件通过 10.7.0.1 访问本机 iPhone 的 62078 / 49152 端口。\n请打开 LocalDevVPN（或宿主内置回环扩展）并连接，\n然后返回重试。")
+                .font(.system(size: 13.5))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+                .padding(.top, 10)
+
+            HStack(spacing: 8) {
+                if checkingLoopback {
+                    ProgressView().scaleEffect(0.8)
+                } else {
+                    Image(systemName: "dot.radiowaves.left.and.right")
+                        .font(.system(size: 12))
+                }
+                Text(loopbackMessage)
+                    .font(.system(size: 13, weight: .medium))
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 40)
+            .background(Color.primary.opacity(0.07), in: Capsule())
+            .padding(.top, 20)
+
+            Spacer(minLength: 18)
+
+            VStack(spacing: 10) {
+                Button {
+                    Task {
+                        checkingLoopback = true
+                        loopbackMessage = "正在检测这台 iPhone…"
+                        let ok = await vm.retryLoopbackChannel()
+                        checkingLoopback = false
+                        loopbackMessage = ok ? "通道已就绪，可以继续了" : "仍未连上，请确认 LocalDevVPN 已连接"
+                    }
+                } label: {
+                    Text(checkingLoopback ? "正在检测…" : "重试检测")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(Color.accentColor, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(checkingLoopback)
+
+                Button {
+                    openLocalDevVPN()
+                } label: {
+                    Text("打开 LocalDevVPN")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(Color.primary.opacity(0.08), in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    vm.showLoopbackSheet = false
+                } label: {
+                    Text("取消")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 36)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 18)
+        }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.hidden)
+    }
+
+    private func openLocalDevVPN() {
+        for scheme in ["localdevvpn://", "LocalDevVPN://"] {
+            guard let url = URL(string: scheme) else { continue }
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+            return
+        }
     }
 
     // MARK: 连接状态
@@ -632,8 +770,19 @@ public struct RootView: View {
 
     private var primaryActionTitle: String {
         if vm.session.state.isBusy { return "正在准备…" }
-        if vm.session.state.isActive { return "停止并恢复" }
+        if vm.session.state.isActive {
+            return vm.isSimulatingSelection ? "更换模拟位置" : "正在使用此位置"
+        }
         return "开始模拟定位"
+    }
+
+    /// 已模拟时底部的「当前使用 X。更新后将移动到 Y。」
+    private var statusFooterText: String {
+        let current = vm.activePlaceName ?? "当前位置"
+        if vm.isSimulatingSelection, let place = vm.selectedPlace {
+            return "当前使用 \(current)。更新后将移动到 \(place.displayTitle)。"
+        }
+        return "当前使用 \(current)。停止后会恢复这台 iPhone 的真实位置。"
     }
 
     private var statusColor: Color {
