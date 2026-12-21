@@ -56,7 +56,8 @@ public enum TraceLog {
     public static var crashedMidway: String? {
         guard let last = lastLine else { return nil }
         if last.contains("连接完成") { return nil }
-        let markers = ["开始连接", "① ", "② ", "③ ", "④ ", "provider", "lockdownd", "start_service"]
+        let markers = ["开始连接", "① ", "② ", "③ ", "④ ", "provider", "lockdownd",
+                       "start_service", "DTX", "adapter_", "RSD：", "会话："]
         return markers.contains(where: { last.contains($0) }) ? last : nil
     }
 

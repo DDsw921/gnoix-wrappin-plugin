@@ -227,23 +227,29 @@ public final class DTXSession {
 
     /// 能力握手：双方各发一次 `_notifyOfPublishedCapabilities:`
     private func performHandshake() throws {
+        TraceLog.step("DTX：握手 1/6 归档 capabilities")
         let capabilities = try DTXArchive.encode([
             "com.apple.private.DTXBlockCompression": 0,
             "com.apple.private.DTXConnection": 1
         ])
+        TraceLog.step("DTX：握手 2/6 归档 selector")
+        let selectorData = try DTXArchive.encode(Self.selectorCapabilities)
         let frame = DTXFrame(identifier: nextId(),
                              conversationIndex: 0,
                              channelCode: 0,
                              flags: 0,
                              type: .dispatch,
                              aux: DTXAux.buffers([capabilities]),
-                             payload: try DTXArchive.encode(Self.selectorCapabilities))
+                             payload: selectorData)
+        TraceLog.step("DTX：握手 3/6 组帧完成 \(frame.wireData().count) 字节")
         try send(frame)
-        TraceLog.step("DTX：已发送能力公告")
+        TraceLog.step("DTX：握手 4/6 已发送能力公告")
 
         // 等设备广播它的能力字典（最多跳过 8 帧其他通知）
         for _ in 0..<8 {
+            TraceLog.step("DTX：握手 5/6 等待设备帧")
             let incoming = try readFrame()
+            TraceLog.step("DTX：握手 6/6 收到帧 type=\(incoming.type.rawValue) id=\(incoming.identifier)")
             try ackIfNeeded(incoming)
             guard incoming.conversationIndex == 0, incoming.channelCode == 0 else { continue }
             let selector = Self.archivedSelector(incoming.payload) ?? "未知消息"
@@ -257,6 +263,7 @@ public final class DTXSession {
 
     /// 请求打开 `com.apple.instruments.server.services.LocationSimulation` 通道
     private func requestChannel(_ identifier: String) throws {
+        TraceLog.step("DTX：请求通道 \(identifier)")
         let identifierData = try DTXArchive.encode(identifier)
         let id = nextId()
         let frame = DTXFrame(identifier: id,
@@ -267,7 +274,7 @@ public final class DTXSession {
                              aux: DTXAux.int32ThenBuffer(channelCode, identifierData),
                              payload: try DTXArchive.encode(Self.selectorRequestChannel))
         try send(frame)
-        TraceLog.step("DTX：请求通道 \(identifier)")
+        TraceLog.step("DTX：通道请求已发出，等待回复")
 
         let reply = try waitReply(id)
         switch reply.type {
@@ -338,10 +345,12 @@ public final class DTXSession {
             throw IDeviceError(code: -1, subCode: 0, message: "DTX：服务流不可用")
         }
         let bytes = frame.wireData()
+        TraceLog.step("DTX：→ adapter_send(\(bytes.count) B, stream=\(String(format: "%p", stream)))")
         let error = bytes.withUnsafeBytes { raw -> UnsafeMutablePointer<IdeviceFfiErrorC>? in
             guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
             return send(stream, base, UInt(bytes.count))
         }
+        TraceLog.step("DTX：← adapter_send 返回")
         if let error {
             throw IDeviceError(code: -1, subCode: 0,
                                message: "DTX 写入失败：\(ffi.sharedDescribe(error) ?? "未知")")
@@ -383,10 +392,12 @@ public final class DTXSession {
         while output.count < count {
             var got: UInt = 0
             let max = min(chunkSize, count - output.count)
+            TraceLog.step("DTX：→ adapter_recv(max=\(max), 已收 \(output.count)/\(count))")
             let error = chunk.withUnsafeMutableBytes { raw -> UnsafeMutablePointer<IdeviceFfiErrorC>? in
                 guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
                 return recv(stream, base, &got, UInt(max))
             }
+            TraceLog.step("DTX：← adapter_recv 返回 got=\(got)")
             if let error {
                 throw IDeviceError(code: -1, subCode: 0,
                                    message: "DTX 读取失败：\(ffi.sharedDescribe(error) ?? "未知")")
