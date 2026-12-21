@@ -345,7 +345,7 @@ public final class DTXSession {
             throw IDeviceError(code: -1, subCode: 0, message: "DTX：服务流不可用")
         }
         let bytes = frame.wireData()
-        TraceLog.step("DTX：→ adapter_send(\(bytes.count) B, stream=\(String(format: "%p", stream)))")
+        TraceLog.step("DTX：→ adapter_send(\(bytes.count) B, stream=\(String(format: "%p", UInt(bitPattern: stream))))")
         let error = bytes.withUnsafeBytes { raw -> UnsafeMutablePointer<IdeviceFfiErrorC>? in
             guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
             return send(stream, base, UInt(bytes.count))
