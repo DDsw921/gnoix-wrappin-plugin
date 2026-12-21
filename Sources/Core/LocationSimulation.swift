@@ -162,7 +162,7 @@ public final class SelfMadeLocationSimulation: DeviceLink {
 
     public func disconnect() {
         if fd >= 0 {
-            close(fd)
+            Darwin.close(fd)
             fd = -1
         }
         if let client { symbols?.lockdowndClientFree?(client) }
@@ -190,11 +190,12 @@ public final class SelfMadeLocationSimulation: DeviceLink {
 
         let result = withUnsafePointer(to: &addr) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { rebound in
-                connect(fd, rebound, socklen_t(MemoryLayout<sockaddr_in>.size))
+                // 必须写 Darwin. 前缀：本类有实例方法 connect(pairing:...)，直接写 connect 会被解析到实例方法
+                Darwin.connect(fd, rebound, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
         if result != 0 {
-            close(fd)
+            Darwin.close(fd)
             return -1
         }
         return fd
