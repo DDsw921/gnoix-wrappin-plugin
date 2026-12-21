@@ -2,8 +2,9 @@
 //  RootView.swift
 //  WrapPinLocation
 //
-//  主界面：一张地图 + 顶部搜索 + 底部会话控制。
-//  交互骨架对齐 WrapPin：搜索/点图选点 → 定点模拟 或 加入路线 → 开始/停止。
+//  主界面：地图 + 顶部常驻搜索 + 选中后才出现的底部区域内容框。
+//  交互：搜索/点图选点 → 底部浮出「区域内容框」→ 定点模拟 或 加入路线 → 开始/停止。
+//  未选中位置时不出现任何模拟按钮，界面保持干净。
 //
 
 import SwiftUI
@@ -20,9 +21,23 @@ public struct RootView: View {
 
     public var body: some View {
         NavigationStack {
-            ZStack(alignment: .bottom) {
+            ZStack {
                 mapLayer
-                bottomStack
+                VStack(spacing: 8) {
+                    searchBar
+                    if showSearchResults, !vm.results.isEmpty {
+                        resultsCard
+                    }
+                    Spacer(minLength: 0)
+                    if showsBottomPanel {
+                        bottomPanel
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
+                .padding(.bottom, 8)
+                .animation(.easeInOut(duration: 0.2), value: showsBottomPanel)
             }
             .navigationTitle("模拟定位")
             .navigationBarTitleDisplayMode(.inline)
@@ -57,6 +72,15 @@ public struct RootView: View {
                 SavedPlacesSheet(vm: vm)
             }
         }
+    }
+
+    /// 只有选中了位置、或会话已经跑起来/刚失败时才露出底部面板。
+    /// 没选点之前界面保持干净——不出现「模拟」按钮。
+    private var showsBottomPanel: Bool {
+        if vm.selectedPlace != nil { return true }
+        if vm.session.state.isActive { return true }
+        if case .failed = vm.session.state { return true }
+        return false
     }
 
     // MARK: 地图
@@ -102,33 +126,19 @@ public struct RootView: View {
             .mapStyle(vm.mapStyle)
             .onTapGesture { location in
                 guard let coordinate = proxy.convert(location, from: .local) else { return }
+                showSearchResults = false
                 vm.pickOnMap(coordinate)
             }
             .ignoresSafeArea(edges: .bottom)
         }
     }
 
-    // MARK: 底部面板
+    // MARK: 顶部搜索
 
-    private var bottomStack: some View {
-        VStack(spacing: 10) {
-            searchField
-            if !vm.results.isEmpty, showSearchResults {
-                searchResultsList
-            }
-            statusCard
-            actionRow
-        }
-        .padding(12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .padding(.horizontal, 12)
-        .padding(.bottom, 8)
-    }
-
-    private var searchField: some View {
+    private var searchBar: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("搜索地点，或粘贴坐标 35.6586, 139.7454", text: $vm.searchText)
+            TextField("搜索地点 / 粘贴坐标", text: $vm.searchText)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .onSubmit {
@@ -152,11 +162,14 @@ public struct RootView: View {
                 }
             }
             .pickerStyle(.segmented)
-            .frame(width: 96)
+            .frame(width: 88)
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.ultraThinMaterial, in: Capsule())
     }
 
-    private var searchResultsList: some View {
+    private var resultsCard: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
                 ForEach(vm.results) { place in
@@ -178,8 +191,55 @@ public struct RootView: View {
                     Divider()
                 }
             }
+            .padding(.horizontal, 12)
         }
-        .frame(maxHeight: 200)
+        .frame(maxHeight: 220)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    // MARK: 底部区域内容框（选中位置后才出现）
+
+    private var bottomPanel: some View {
+        VStack(spacing: 10) {
+            if let place = vm.selectedPlace {
+                selectionCard(place)
+            }
+            if vm.session.state.isActive || vm.session.lastError != nil {
+                statusCard
+            }
+            actionRow
+        }
+        .padding(12)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func selectionCard(_ place: Place) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "mappin.circle.fill")
+                .font(.title3)
+                .foregroundStyle(.red)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(place.displayTitle)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                if !place.detail.isEmpty {
+                    Text(place.detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Text(place.coordinate.formatted(5))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Button {
+                vm.selectedPlace = nil
+            } label: {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+        }
     }
 
     private var statusCard: some View {
@@ -198,7 +258,7 @@ public struct RootView: View {
                         .foregroundStyle(.secondary)
                 }
                 if let error = vm.session.lastError {
-                    Text(error).font(.caption2).foregroundStyle(.red).lineLimit(2)
+                    Text(error).font(.caption2).foregroundStyle(.red).lineLimit(3)
                 }
             }
             Spacer()

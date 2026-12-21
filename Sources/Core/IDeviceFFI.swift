@@ -135,7 +135,12 @@ public final class IDeviceFFI {
             // 宿主自己的 SideFFI 就是这么加载的；RTLD_NOW 会在 dlopen 阶段就要求
             // 所有未定义符号可解析，宿主进程里很容易直接失败，而 RTLD_LAZY 只做惰性绑定。
             guard let opened = dlopen(path, RTLD_LAZY | RTLD_LOCAL) else {
-                let err = dlerror().map { String(cString: $0) } ?? "未知错误"
+                let err: String
+                if let raw = dlerror() {
+                    err = String(cString: raw)
+                } else {
+                    err = "未知错误"
+                }
                 log.append("\(path) → dlopen 失败：\(err)")
                 continue
             }
@@ -151,7 +156,8 @@ public final class IDeviceFFI {
         }
 
         // 最后兜底：若宿主已把符号暴露到全局作用域（RTLD_GLOBAL），可直接命中
-        if let table = Self.resolve(in: UnsafeMutableRawPointer(bitPattern: -2)) {
+        if let global = UnsafeMutableRawPointer(bitPattern: -2),
+           let table = Self.resolve(in: global) {
             symbols = table
             loadedPath = "<宿主已载入，经全局符号域命中>"
             failureDetail = ""
