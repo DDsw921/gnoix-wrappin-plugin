@@ -2,12 +2,12 @@
 //  RootView.swift
 //  WrapPinLocation
 //
-//  主界面：对齐 WrapPin 1.0.29 的布局。
+//  主界面：对齐 WrapPin 1.0.29 的布局 + 液体玻璃质感。
 //    第 1 行  搜索胶囊 + 「国内 / 海外」胶囊
-//    第 2 行  「● 已就绪 ›」状态胶囊 + 配对 / 收藏 / 设置 三个圆按钮
+//    第 2 行  「● 已就绪 ›」状态胶囊（配对入口在这里面）+ 路线 / 收藏 / 设置 三个圆按钮
 //    地图     系统蓝点（真实位置）+ 选中点红针 + 模拟位置圆点
-//    右侧     回到当前位置 / 回到选中点 两个圆按钮
-//    底部     未选中 → 提示卡；选中 → 区域内容框（含开始模拟、预览步行/驾车）
+//    右侧     回到当前位置 / 回到选中点（白底蓝箭头）
+//    底部     日志（可展开滑动）+ 提示卡 / 区域内容框
 //
 //  进入页面会默认定位一次，把地图落到自己当前位置。
 //
@@ -22,6 +22,9 @@ public struct RootView: View {
 
     @State private var showSearchResults = false
     @State private var didCopyCoordinate = false
+    @State private var showLog = false
+    /// 路线模式：点「地图选点」后为 true，提示可以在地图上取点。
+    @State private var routePicking = false
 
     public init(vm: WrapPinViewModel) {
         self.vm = vm
@@ -35,7 +38,6 @@ public struct RootView: View {
             }
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $vm.showPairingSheet) { PairingSheet(vm: vm) }
-            .sheet(isPresented: $vm.showRoutePanel) { RoutePanel(vm: vm) }
             .sheet(isPresented: $vm.showSavedPlaces) { SavedPlacesSheet(vm: vm) }
             .sheet(isPresented: $vm.showSettings) {
                 NavigationStack {
@@ -95,6 +97,14 @@ public struct RootView: View {
             .mapStyle(vm.mapStyle)
             .onTapGesture { location in
                 guard let coordinate = proxy.convert(location, from: .local) else { return }
+                // 路线模式下点地图 = 追加一个路线点（起点 / 途经 / 终点）
+                if vm.showRoutePanel {
+                    routePicking = false
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+                        vm.addRoutePoint(at: coordinate)
+                    }
+                    return
+                }
                 showSearchResults = false
                 vm.pickOnMap(coordinate)
             }
@@ -105,40 +115,124 @@ public struct RootView: View {
     // MARK: 浮层
 
     private var controlsOverlay: some View {
-        VStack(spacing: 8) {
-            topSearchRow
+        VStack(spacing: 10) {
+            if vm.showRoutePanel {
+                routeTopBar
+            } else {
+                topSearchRow
 
-            if showSearchResults, !vm.results.isEmpty {
-                resultsCard
+                if showSearchResults, !vm.results.isEmpty {
+                    resultsCard
+                }
+
+                topActionRow
             }
-
-            topActionRow
 
             Spacer(minLength: 0)
 
             HStack {
                 Spacer()
                 VStack(spacing: 10) {
-                    circleButton("location.viewfinder", filled: false) {
+                    // 定位到我：灰黑色瞄准框
+                    GlassCircleButton(icon: "location.viewfinder", tint: .primary) {
                         vm.recenterOnUserLocation()
                     }
-                    circleButton("location.north.fill", filled: true) {
+                    // 回到选中点：白底 + 蓝色箭头（不是蓝底白箭头）
+                    GlassCircleButton(icon: "location.north.fill", tint: .blue, iconSize: 17) {
                         vm.recenterOnSelection()
                     }
                 }
             }
             .padding(.trailing, 2)
 
-            if let place = vm.selectedPlace {
-                selectionSheet(place)
+            if vm.showRoutePanel {
+                if routePicking {
+                    routePickingHint
+                }
+                RoutePanel(vm: vm) {
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.85)) {
+                        routePicking = true
+                    }
+                } onClose: {
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.85)) {
+                        vm.showRoutePanel = false
+                        routePicking = false
+                    }
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             } else {
-                hintCard
+                logSection
+
+                if let place = vm.selectedPlace {
+                    selectionSheet(place)
+                } else {
+                    hintCard
+                }
             }
         }
         .padding(.horizontal, 12)
         .padding(.top, 4)
         .padding(.bottom, 10)
-        .animation(.easeInOut(duration: 0.22), value: vm.selectedPlace?.id)
+        .animation(.spring(response: 0.34, dampingFraction: 0.82), value: vm.selectedPlace?.id)
+        .animation(.spring(response: 0.34, dampingFraction: 0.82), value: showLog)
+        .animation(.spring(response: 0.34, dampingFraction: 0.85), value: vm.showRoutePanel)
+        .animation(.spring(response: 0.3, dampingFraction: 0.85), value: routePicking)
+    }
+
+    // MARK: 路线模式顶栏
+
+    private var routeTopBar: some View {
+        HStack(spacing: 10) {
+            Button {
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.85)) {
+                    vm.showRoutePanel = false
+                    routePicking = false
+                }
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 40, height: 40)
+                    .glassCapsule()
+            }
+            .buttonStyle(PressableButtonStyle())
+
+            Spacer(minLength: 0)
+
+            Text("自定义路线")
+                .font(.system(size: 15, weight: .semibold))
+                .padding(.horizontal, 16)
+                .frame(height: 38)
+                .glassCapsule()
+
+            Spacer(minLength: 0)
+
+            // 占位，保证标题真正居中
+            Color.clear.frame(width: 40, height: 40)
+        }
+    }
+
+    private var routePickingHint: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "hand.tap.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(Color.accentColor)
+            Text("轻点地图添加路线点")
+                .font(.system(size: 13))
+            Spacer(minLength: 0)
+            Button {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { routePicking = false }
+            } label: {
+                Text("收起")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(PressableButtonStyle(scale: 0.94, haptic: nil))
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 36)
+        .glassCapsule()
+        .transition(.opacity.combined(with: .move(edge: .bottom)))
     }
 
     // MARK: 第 1 行：搜索
@@ -173,8 +267,7 @@ public struct RootView: View {
             }
             .padding(.horizontal, 14)
             .frame(height: 44)
-            .background(.regularMaterial, in: Capsule())
-            .overlay(Capsule().stroke(Color.primary.opacity(0.06), lineWidth: 0.5))
+            .glassCapsule()
 
             scopeButton
         }
@@ -200,8 +293,7 @@ public struct RootView: View {
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 15)
                 .frame(height: 44)
-                .background(.regularMaterial, in: Capsule())
-                .overlay(Capsule().stroke(Color.primary.opacity(0.06), lineWidth: 0.5))
+                .glassCapsule()
         }
     }
 
@@ -231,15 +323,18 @@ public struct RootView: View {
             .padding(.horizontal, 12)
         }
         .frame(maxHeight: 220)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .glassRounded(14)
     }
 
     // MARK: 第 2 行：状态 + 圆按钮
 
     private var topActionRow: some View {
         HStack(spacing: 8) {
+            // 「已就绪」点开后是连接状态面板，配对文件入口收在里面
             Button {
-                vm.showStatusSheet = true
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+                    vm.showStatusSheet = true
+                }
                 Task { await vm.runConnectionCheck() }
             } label: {
                 HStack(spacing: 6) {
@@ -251,35 +346,70 @@ public struct RootView: View {
                 }
                 .padding(.horizontal, 13)
                 .frame(height: 38)
-                .background(.regularMaterial, in: Capsule())
-                .overlay(Capsule().stroke(Color.primary.opacity(0.06), lineWidth: 0.5))
+                .glassCapsule()
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressableButtonStyle())
 
             Spacer(minLength: 0)
 
-            circleButton("link", filled: vm.pairingRecord != nil) { vm.showPairingSheet = true }
-            circleButton("tray.full", filled: false) { vm.showSavedPlaces = true }
-            circleButton("gearshape", filled: false) { vm.showSettings = true }
+            // 自定义路线（曲线图标）
+            GlassCircleButton(icon: "point.topleft.down.to.point.bottomright.curvepath", iconSize: 15) {
+                vm.showRoutePanel = true
+            }
+            GlassCircleButton(icon: "tray.full") { vm.showSavedPlaces = true }
+            GlassCircleButton(icon: "gearshape") { vm.showSettings = true }
         }
     }
 
-    private func circleButton(_ icon: String, filled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(filled ? Color.white : Color.primary)
-                .frame(width: 40, height: 40)
-                .background {
-                    if filled {
-                        Circle().fill(Color.accentColor)
-                    } else {
-                        Circle().fill(.regularMaterial)
-                            .overlay(Circle().stroke(Color.primary.opacity(0.06), lineWidth: 0.5))
-                    }
+    // MARK: 底部日志
+
+    private var logSection: some View {
+        VStack(spacing: 6) {
+            Button {
+                withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
+                    showLog.toggle()
                 }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "text.alignleft")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("日志")
+                        .font(.system(size: 13, weight: .medium))
+                    Spacer(minLength: 0)
+                    Image(systemName: showLog ? "chevron.down" : "chevron.up")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 34)
+                .frame(maxWidth: .infinity)
+                .glassCapsule()
+            }
+            .buttonStyle(PressableButtonStyle())
+
+            if showLog {
+                logBox
+                    .transition(.asymmetric(
+                        insertion: .scale(scale: 0.96, anchor: .bottom).combined(with: .opacity),
+                        removal: .scale(scale: 0.96, anchor: .bottom).combined(with: .opacity)
+                    ))
+            }
         }
-        .buttonStyle(.plain)
+    }
+
+    /// 只读文本框：可上下滑动查看、可长按选中复制，但改不了内容。
+    private var logBox: some View {
+        TextEditor(text: Binding(
+            get: { vm.diagnostics.isEmpty ? "点「已就绪」可刷新诊断。" : vm.diagnostics },
+            set: { _ in }
+        ))
+        .font(.system(size: 11.5, design: .monospaced))
+        .foregroundStyle(.secondary)
+        .scrollContentBackground(.hidden)
+        .frame(height: 150)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .glassRounded(16)
     }
 
     // MARK: 底部：提示 / 区域内容框
@@ -300,7 +430,7 @@ public struct RootView: View {
             Spacer(minLength: 0)
         }
         .padding(12)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .glassRounded(16)
     }
 
     private func selectionSheet(_ place: Place) -> some View {
@@ -427,7 +557,7 @@ public struct RootView: View {
             }
         }
         .padding(14)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .glassRounded(24)
     }
 
     private func previewButton(_ title: String, icon: String, kind: RouteKind) -> some View {
@@ -448,18 +578,44 @@ public struct RootView: View {
 
     // MARK: 连接状态
 
+    /// 「已就绪」点开后的面板：配对文件入口 + 诊断日志。
     private var statusSheet: some View {
         NavigationStack {
-            ScrollView {
-                Text(vm.diagnostics.isEmpty ? "正在检查…" : vm.diagnostics)
-                    .font(.system(size: 12, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
+            List {
+                Section("配对文件") {
+                    if let record = vm.pairingRecord {
+                        LabeledContent("设备标识", value: record.summary)
+                    } else {
+                        LabeledContent("状态", value: "未导入")
+                    }
+                    Button {
+                        vm.showStatusSheet = false
+                        // 等当前 sheet 收完再弹配对页，否则会互相顶掉
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                            vm.showPairingSheet = true
+                        }
+                    } label: {
+                        Label(vm.pairingRecord == nil ? "导入配对文件" : "更换配对文件",
+                              systemImage: "link")
+                    }
+                }
+
+                Section("诊断日志") {
+                    Text(vm.diagnostics.isEmpty ? "正在检查…" : vm.diagnostics)
+                        .font(.system(size: 12, design: .monospaced))
+                        .textSelection(.enabled)
+                }
             }
             .navigationTitle("连接状态")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        Task { await vm.runConnectionCheck() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") { vm.showStatusSheet = false }
                 }

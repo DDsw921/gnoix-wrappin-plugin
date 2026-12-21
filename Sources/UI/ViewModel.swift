@@ -268,6 +268,30 @@ public final class WrapPinViewModel: ObservableObject {
         previewPath = nil
     }
 
+    /// 路线模式下直接在地图上取点：先按坐标占位，再异步反查地名替换掉。
+    public func addRoutePoint(at coordinate: CLLocationCoordinate2D) {
+        let sim = SimCoordinate(latitude: coordinate.latitude, longitude: coordinate.longitude, mode: coordinateMode)
+        let point = RoutePoint(place: Place(name: "地图点 \(routePoints.count + 1)",
+                                           detail: sim.formatted(5),
+                                           coordinate: sim))
+        routePoints.append(point)
+        previewPath = nil
+        routeError = nil
+
+        Task { [weak self] in
+            guard let self else { return }
+            let enriched = await geocoding.reverse(sim)
+            guard let index = routePoints.firstIndex(where: { $0.id == point.id }) else { return }
+            routePoints[index] = RoutePoint(
+                id: point.id,
+                place: Place(id: point.place.id,
+                             name: enriched.name,
+                             detail: enriched.detail,
+                             coordinate: sim)
+            )
+        }
+    }
+
     public func removeRoutePoint(_ id: UUID) {
         routePoints.removeAll { $0.id == id }
         previewPath = nil
