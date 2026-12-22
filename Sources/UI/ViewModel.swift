@@ -76,6 +76,11 @@ public final class WrapPinViewModel: ObservableObject {
     /// 宿主当前是否在蜂窝网络：回环通道（10.7.0.1）在蜂窝下常连不上，提示文案要跟着换
     @Published public private(set) var isOnCellular = false
 
+    /// v1.0.35：回环通道体检结果（通道类型 / endpoint / utun），对齐宿主「回环 VPN」页。
+    @Published public var loopbackChannel: LoopbackProbe?
+    /// 「检测」按钮是否正在跑
+    @Published public var isDetectingChannel = false
+
     private let pathMonitor = NWPathMonitor()
 
     private var cancellables: Set<AnyCancellable> = []
@@ -434,11 +439,33 @@ public final class WrapPinViewModel: ObservableObject {
     /// 提示面板里的「重试检测」：重新探一遍通道，通了就关面板。
     public func retryLoopbackChannel() async -> Bool {
         let state = await tunnel.ensureReady()
+        loopbackChannel = tunnel.channel
         if state.isReady {
             showLoopbackSheet = false
             return true
         }
         return false
+    }
+
+    /// 「连接状态」→「回环通道」→「检测」：完整探一遍（含本机自连候选），
+    /// 结果直接落到 `loopbackChannel`，UI 上就是宿主那行「握手成功 · 10.7.0.1:62078」。
+    ///
+    /// - Parameter detailed: `false` 只做快速判定（0.3s 上限），面板一打开就用它，
+    ///   别让用户干等 1~2 秒的完整体检。
+    @discardableResult
+    public func detectLoopbackChannel(detailed: Bool = true) async -> LoopbackProbe? {
+        isDetectingChannel = true
+        if detailed {
+            let probe = await tunnel.detailedProbe()
+            loopbackChannel = probe
+            isDetectingChannel = false
+            logger.log("[WrapPin] 通道体检：\(probe.headline)", level: .info, tag: "tunnel")
+            return probe
+        }
+        _ = await tunnel.probe()
+        loopbackChannel = tunnel.channel
+        isDetectingChannel = false
+        return tunnel.channel
     }
 
     // MARK: 路线编排
@@ -592,8 +619,15 @@ public final class WrapPinViewModel: ObservableObject {
             lines.append("当前位置：未定位")
         }
 
-        let probe = await tunnel.probe()
-        lines.append("通道：\(probe.label)")
+        let channelState = await tunnel.probe()
+        if let channel = tunnel.channel {
+            loopbackChannel = channel
+            lines.append("通道：\(channel.headline)")
+            if let utun = channel.utunAddress { lines.append("  · utun：\(utun)") }
+            lines.append("  · 判定：\(channel.advice)")
+        } else {
+            lines.append("通道：\(channelState.label)")
+        }
 
         // iOS 17+ 关键一步：设备靠 mDNS 广播 remotepairing 端口，不走固定端口。
         // 这里把广播和真实建链结果都打出来，用户一键复制就能定位问题。

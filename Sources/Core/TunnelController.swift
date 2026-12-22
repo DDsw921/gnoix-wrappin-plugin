@@ -58,6 +58,9 @@ public final class TunnelController {
 
     public private(set) var state: TunnelState = .unknown
 
+    /// 最近一次通道探测结果（含通道类型 / endpoint / utun）。给「连接状态」页展示。
+    public private(set) var channel: LoopbackProbe?
+
     public init(preferences: GnoixPreferencesProviding, logger: GnoixLogging) {
         self.preferences = preferences
         self.logger = logger
@@ -67,49 +70,61 @@ public final class TunnelController {
 
     /// 不启动任何东西，只回答「现在能不能真的摸到设备」。
     ///
+    /// v1.0.35：整段换成 `LoopbackChannel.probe`，与宿主 Gnoix 1.3.37
+    /// `LoopbackVPNManager` 的判定模型对齐 —— 先看 utun 网卡，再实测
+    /// 10.7.0.1 的 62078 / 49152，最后才说「哪条路都没通」。
+    /// 好处是通道类型能说清楚（回环 VPN / 软路由回流 / 本机自连），
+    /// 用户报障时不用再猜「到底连的是什么」。
+    ///
     /// 注意：不能只看「有没有 utun 接口」就判定就绪 —— 系统里可能存在别的 VPN
-    /// 留下的 utun，接口在、但 10.7.0.1 的端口并不通。所以这里以实际 TCP 探测为准，
+    /// 留下的 utun，接口在、但 10.7.0.1 的端口并不通。所以以实际 TCP 探测为准，
     /// utun 只用来解释「为什么不通」。
     ///
     /// v1.0.24：本类是 @MainActor，而 TCP 探测即使加了超时也是阻塞式的。
     /// 一旦回环通道离线，探测在设备上会等满 timeout，主线程被占住就是「宿主卡死」。
     /// 所以真正的 socket 工作全部丢到 detached 任务里跑，主线程只收结果。
     public func probe() async -> TunnelState {
-        // 这些常量属于 @MainActor 类型，必须先在这里取出来，
-        // detached 闭包里再访问静态成员会被并发检查拦下。
-        let host = Self.loopbackHost
-        let remotePort = Self.remotePairingPort
-        let lockdownPort = Self.lockdownPort
-        let snapshot = await Task.detached(priority: .userInitiated) { () -> (Bool, Bool, String?) in
-            let remote = LinkProbe.canConnect(host: host, port: remotePort, timeout: 0.6)
-            if remote.ok { return (true, false, nil) }
-            let lockdown = LinkProbe.canConnect(host: host, port: lockdownPort, timeout: 0.6)
-            if lockdown.ok { return (false, true, nil) }
-            return (false, false, UtunScanner.activeUtunAddress())
+        let result = await Task.detached(priority: .userInitiated) { () -> LoopbackProbe in
+            LoopbackChannel.probe(includeSelfCandidates: false)
         }.value
-
-        let (remoteOK, lockdownOK, utun) = snapshot
-        if remoteOK {
-            state = .connected("10.7.0.1:\(Self.remotePairingPort) 可达")
-            return state
-        }
-        if lockdownOK {
-            state = .connected("10.7.0.1:\(Self.lockdownPort) 可达")
-            return state
-        }
-        if let utun {
-            state = .failed("有 utun（\(utun)），但 10.7.0.1 的 49152 与 62078 都不通，回环扩展可能没在转发")
-            return state
-        }
-        state = .disconnected
+        apply(result)
         return state
+    }
+
+    /// 完整探测：额外试「本机局域网自连 / 127.0.0.1 自连」。
+    /// 只在用户主动点「检测」时用（会多花 1~2 秒）。
+    public func detailedProbe() async -> LoopbackProbe {
+        let result = await Task.detached(priority: .userInitiated) { () -> LoopbackProbe in
+            LoopbackChannel.probe(includeSelfCandidates: true)
+        }.value
+        apply(result)
+        TraceLog.step("通道体检：\(result.headline)（\(String(format: "%.2f", result.elapsed))s）")
+        return result
+    }
+
+    private func apply(_ probe: LoopbackProbe) {
+        channel = probe
+        if probe.isReady {
+            state = .connected(probe.headline)
+        } else if let utun = probe.utunAddress {
+            state = .failed(probe.advice)
+            TraceLog.step("通道：\(probe.headline)｜\(utun)")
+        } else {
+            state = .disconnected
+            TraceLog.step("通道：\(probe.headline)")
+        }
     }
 
     /// 确保通道可用：已就绪直接返回；否则尝试启动宿主回环扩展。
     public func ensureReady() async -> TunnelState {
-        // iOS 17+ 的 RSD 路线根本不需要 VPN：设备自己在局域网里广播
-        // _remotepairing._tcp，127.0.0.1 直连即可。先探一次 mDNS，
-        // 命中就不用折腾隧道（也就不用申请 VPN 权限）。
+        // ① 宿主「回环 VPN」/ 软路由已经在转发 —— 直接用，绝不再自建隧道。
+        //    v1.0.35：以前这里先探 mDNS，会把「回环已通」误判成「无需通道」，
+        //    然后 RSD 走 10.7.0.1:<port> 时又要重新摸一遍；顺序换过来更贴近宿主语义。
+        let first = await probe()
+        if first.isReady { return first }
+
+        // ② iOS 17+ 的 RSD 路线不一定要 VPN：设备在局域网里广播
+        //    _remotepairing._tcp，命中并且端口真能连就不用折腾扩展。
         let peers = await Task.detached(priority: .userInitiated) {
             RemotePairingBrowser.discover()
         }.value
@@ -135,9 +150,6 @@ public final class TunnelController {
             logger.log("[WrapPin] 命中广播但端口不可连（\(first.display)），继续尝试回环扩展",
                        level: .warn, tag: "tunnel")
         }
-
-        let current = await probe()
-        if current.isReady { return current }
 
         state = .connecting
         do {
@@ -177,9 +189,30 @@ public final class TunnelController {
         let configured = preferences.string(forKey: "wrappin.tunnel.providerBundleID")?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if let configured, !configured.isEmpty { return configured }
-        // 未显式配置时，从宿主 bundle id 推导：<host>.loopbacktunnel
+        // v1.0.35：直接去宿主的 PlugIns 里翻 —— 宿主的回环扩展 bundle id
+        // 不一定是 <宿主>.loopbacktunnel（可能带 App 后缀），翻目录最准。
+        if let bundled = Self.bundledLoopbackExtensionID() { return bundled }
+        // 兜底：从宿主 bundle id 推导：<host>.loopbacktunnel
         if let host = Bundle.main.bundleIdentifier {
             return host + ".loopbacktunnel"
+        }
+        return nil
+    }
+
+    /// 在宿主的 PlugIns 目录里找内置回环扩展（packet-tunnel 且 id 含 loopback）的真实 bundle id。
+    static func bundledLoopbackExtensionID() -> String? {
+        guard let dir = Bundle.main.builtInPlugInsURL,
+              let items = try? FileManager.default.contentsOfDirectory(at: dir,
+                                                                      includingPropertiesForKeys: nil)
+        else { return nil }
+        for url in items where url.pathExtension == "appex" {
+            guard let bundle = Bundle(url: url) else { continue }
+            let identifier = bundle.bundleIdentifier ?? ""
+            let point = (bundle.object(forInfoDictionaryKey: "NSExtension") as? [String: Any])?["NSExtensionPointIdentifier"] as? String
+            if point == "com.apple.networkextension.packet-tunnel",
+               identifier.lowercased().contains("loopback") {
+                return identifier
+            }
         }
         return nil
     }

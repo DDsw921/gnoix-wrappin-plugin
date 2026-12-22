@@ -1088,6 +1088,59 @@ public struct RootView: View {
                     }
                 }
 
+                // v1.0.35：对齐宿主 Gnoix 1.3.37「回环 VPN」页的通道体检。
+                // 宿主的隧道是它自己的 NEPacketTunnelProvider（10.7.0.2 ⇄ 10.7.0.1
+                // 源目互换反射），插件是动态库带不了扩展，所以这里只做两件事：
+                // 说清「命中哪条路」，以及通道没起来时给出可执行的下一步。
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(channelReady ? Color.green : Color.orange)
+                                .frame(width: 7, height: 7)
+                            Text(channelHeadline)
+                                .font(.system(size: 13, weight: .semibold))
+                            Spacer(minLength: 8)
+                            Button {
+                                Task { await vm.detectLoopbackChannel() }
+                            } label: {
+                                if vm.isDetectingChannel {
+                                    ProgressView().scaleEffect(0.7)
+                                } else {
+                                    Text("检测").font(.system(size: 12, weight: .medium))
+                                }
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(vm.isDetectingChannel)
+                        }
+                        Text(channelAdvice)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if !channelReady {
+                            HStack(spacing: 14) {
+                                Button("启动回环通道") {
+                                    Task {
+                                        vm.isDetectingChannel = true
+                                        _ = await vm.retryLoopbackChannel()
+                                        await vm.detectLoopbackChannel()
+                                    }
+                                }
+                                Button("系统 VPN 设置") { openSystemVPNSettings() }
+                            }
+                            .font(.system(size: 12, weight: .medium))
+                            .buttonStyle(.borderless)
+                            .padding(.top, 2)
+                        }
+                    }
+                    LabeledContent("网络环境", value: vm.isOnCellular ? "蜂窝网络" : "Wi-Fi 局域网")
+                    if let utun = vm.loopbackChannel?.utunAddress {
+                        LabeledContent("虚拟网卡", value: utun)
+                    }
+                } header: {
+                    Text("本地直连与局域网通道")
+                }
+
                 Section("配对文件") {
                     if let record = vm.pairingRecord {
                         LabeledContent("设备标识", value: record.summary)
@@ -1137,6 +1190,12 @@ public struct RootView: View {
             }
             .navigationTitle("连接状态")
             .navigationBarTitleDisplayMode(.inline)
+            .task {
+                // 打开面板就静默探一次通道（快速判定，0.3s 上限），省得用户还要先点「检测」
+                if vm.loopbackChannel == nil {
+                    await vm.detectLoopbackChannel(detailed: false)
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
@@ -1153,6 +1212,31 @@ public struct RootView: View {
                     Button("完成") { vm.showStatusSheet = false }
                 }
             }
+        }
+    }
+
+    // MARK: 回环通道（对齐宿主「回环 VPN」页）
+
+    private var channelReady: Bool { vm.loopbackChannel?.isReady ?? false }
+
+    private var channelHeadline: String {
+        if let channel = vm.loopbackChannel {
+            return channel.verified ? "握手成功 · \(channel.endpoint)" : channel.headline
+        }
+        return "未检测 · 点右侧「检测」"
+    }
+
+    private var channelAdvice: String {
+        vm.loopbackChannel?.advice
+            ?? "插件通过 10.7.0.1 访问本机 iPhone 的 62078 / 49152。\n在 Gnoix 里打开「回环 VPN」后点「检测」。"
+    }
+
+    private func openSystemVPNSettings() {
+        // 插件不能直接拉起宿主的「回环 VPN」页，只能把用户送到系统 VPN 列表
+        for text in ["App-prefs:root=General&path=VPN", UIApplication.openSettingsURLString] {
+            guard let url = URL(string: text) else { continue }
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+            return
         }
     }
 
@@ -1188,6 +1272,10 @@ public struct RootView: View {
             "配对文件：\(vm.pairingRecord?.summary ?? "未导入")",
             "会话状态：\(vm.session.state.label)"
         ]
+        if let channel = vm.loopbackChannel {
+            let utun = channel.utunAddress.map { "｜\($0)" } ?? ""
+            lines.append("通道：\(channel.headline)\(utun)")
+        }
         if let crash = vm.previousCrash {
             lines.append("上次连接中途退出：\(crash)")
         }
