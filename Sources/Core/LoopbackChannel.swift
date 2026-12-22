@@ -107,13 +107,14 @@ public enum LoopbackChannel {
 
     /// 单次探测上限。宿主用 0.25s，这里给 0.3s —— 回环反射的 SYN/RST 往返通常在 10ms 内，
     /// 给多一点只是为了防止刚启动扩展时的抖动误判。
-    private static let probeTimeout: TimeInterval = 0.3
+    /// 注意：默认参数里必须写字面量 —— public 函数的默认参数不能引用非 public 成员。
+    static let probeTimeout: TimeInterval = 0.3
 
     // MARK: 网卡
 
     /// 当前活跃的 utun IPv4 网卡。纯内存 `getifaddrs`，微秒级，无权限要求。
     public static func utunIPv4() -> (name: String, address: String)? {
-        guard let entries = ipv4Entries(prefix: "utun"), let first = entries.first else { return nil }
+        guard let first = ipv4Entries(prefix: "utun").first else { return nil }
         return first
     }
 
@@ -154,7 +155,7 @@ public enum LoopbackChannel {
     /// 返回第一个能完成 TCP 握手的端口。
     public static func firstReachablePort(host: String,
                                           ports: [UInt16],
-                                          timeout: TimeInterval = probeTimeout) -> UInt16? {
+                                          timeout: TimeInterval = 0.3) -> UInt16? {
         for port in ports where LinkProbe.canConnect(host: host, port: port, timeout: timeout).ok {
             return port
         }
