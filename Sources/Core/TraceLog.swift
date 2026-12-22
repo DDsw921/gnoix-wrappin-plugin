@@ -15,7 +15,10 @@ import Foundation
 public enum TraceLog {
 
     private static let key = "wrappin.trace"
-    private static let limit = 80
+    /// v1.0.34：80 → 400。一次连接要写十几条（DTX 每次 recv 都记一行），
+    /// 80 行只够记一轮半 —— 真机日志里「第一次点开始模拟失败」那段原因
+    /// 就是被第二次尝试的日志整段挤掉的，导致事后完全没法复盘。
+    private static let limit = 400
     private static let lock = NSLock()
 
     private static let formatter: DateFormatter = {

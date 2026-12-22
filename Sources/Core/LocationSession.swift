@@ -91,7 +91,7 @@ public final class LocationSession: ObservableObject {
             let session = try await connectLink(pairing: pairing)
             link = session
             isLinkConnected = true
-            TraceLog.step("会话：写入定点坐标 \(place.coordinate.formatted(5))")
+            traceWrite(place.coordinate, label: "会话：写入定点坐标")
             try session.setLocation(place.coordinate)
             lastSent = place.coordinate
             current = place.coordinate
@@ -162,6 +162,7 @@ public final class LocationSession: ObservableObject {
     public func moveTo(_ place: Place) {
         guard state.isActive, let link else { return }
         do {
+            traceWrite(place.coordinate, label: "会话：活动会话换点")
             try link.setLocation(place.coordinate)
             lastSent = place.coordinate
             current = place.coordinate
@@ -367,6 +368,16 @@ public final class LocationSession: ObservableObject {
     private func startKeepAliveIfNeeded() {
         guard preferences.bool(forKey: "wrappin.keepAlive") else { return }
         keepAlive.start(logger: logger)
+    }
+
+    /// 把「界面上的坐标」和「真正写进设备的坐标」一起记进轨迹。
+    ///
+    /// v1.0.34：以前只记前者，所以日志里永远只有地图上的 GCJ-02 值，
+    /// 出现「定位偏了 500 米」时没法判断到底是换算错了还是本来就没换算。
+    private func traceWrite(_ coordinate: SimCoordinate, label: String) {
+        let device = coordinate.deviceCoordinate
+        let modeText = coordinate.mode == .gcj02 ? "GCJ-02 反算" : "WGS84 原样"
+        TraceLog.step("\(label) \(coordinate.formatted(5))（\(modeText)）→ 设备 \(device.formatted(5))")
     }
 
     private func fail(_ message: String) {

@@ -388,6 +388,12 @@ public final class DTXSession {
                              aux: DTXAux.empty,
                              payload: try DTXArchive.encode(Self.selectorStop))
         try send(frame)
+        // v1.0.34：stop 是单向帧（设备对 stopLocationSimulation 不回包），
+        // 但调用方发完就 close() 关流 —— 真机日志里两者只隔 2ms。
+        // 隧道一拆，设备端可能还没读到这条帧，表现就是「点了停止，手机位置仍停在模拟点」。
+        // 这里留 200ms 让帧在隧道里落地再关。
+        Thread.sleep(forTimeInterval: 0.2)
+        TraceLog.step("DTX：停止帧已投递（等待 200ms 再关流）")
     }
 
     func close() {

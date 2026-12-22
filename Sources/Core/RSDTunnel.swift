@@ -102,7 +102,25 @@ public final class RSDTunnel {
                                 peers: peers, symbols: symbols, failure: &rpFailure) {
             return made
         }
+
+        // v1.0.34：候选全连不上时，先别急着退 CoreDeviceProxy —— 先作废 Bonjour 缓存
+        // 重新浏览一轮。真机日志（20261222_100712）里第一次点「开始模拟」就是这么失败的：
+        // 缓存里还留着上一轮 remotepairingd 的旧端口 → 每个候选都连不上 →
+        // 退 CoreDeviceProxy → heartbeat_connect 挂死 → 8 秒超时；
+        // 用户再点一次（缓存已过期，重新浏览拿到 52748）0.25 秒就连上了。
+        // 代价：真失败时多花约 3 秒；换来的是「第一次点就能连上」。
+        var retryFailure = ""
+        let fresh = RemotePairingBrowser.discover(forceRefresh: true)
+        if !fresh.isEmpty {
+            TraceLog.step("RSD：缓存候选全部失败，已重新浏览（\(fresh.count) 个广播），再试一轮路线 A")
+            if let made = rppairing(pairing: pairing, hostname: hostname,
+                                    peers: fresh, symbols: symbols, failure: &retryFailure) {
+                return made
+            }
+        }
+
         if !rpFailure.isEmpty { failures.append(rpFailure) }
+        if !retryFailure.isEmpty { failures.append("重新浏览后仍失败：\n" + retryFailure) }
 
         // —— 路线 B：CoreDeviceProxy（兜底，8 秒硬预算）——
         // v1.0.30：进来之前先花 1 秒探一下回环的 62078 通不通。
