@@ -78,35 +78,41 @@ public final class RSDTunnel {
     // MARK: 连接控制（v1.0.37）
 
     /// 一次建链的硬预算。真机日志（20261222_112005）里这条路跑了 58 秒还没结束，
-    /// 用户看到的就是「一直卡着建立」。现在超过 12 秒就带着已有线索收工。
-    private static let budget: TimeInterval = 12
+    /// 用户看到的就是「一直卡着建立」。现在超过预算就带着已有线索收工。
+    /// v1.0.38：12 → 16。真机上撞到没监听的端口时，FFI 要 11 秒才回 RST，
+    /// 12 秒只够试 1 个；给到 16 秒才能试第 2 个，又不至于让用户等太久。
+    private static let budget: TimeInterval = 16
 
-    /// 单飞：同一时刻只允许一条连接在跑。
-    /// 真机日志里出现过两路并发（诊断刷新 + 点「开始模拟」同时进来），
-    /// 轨迹行两两成对、时间戳几乎相同。FFI 不是线程安全的，
-    /// 并发还可能直接把宿主 abort 掉。
-    private static let gate = NSLock()
-    private static var isOpening = false
+    /// 串行化：同一时刻只允许一条连接在跑，但**后来的排队等**，不直接拒。
+    ///
+    /// v1.0.37 用的是「有人在跑就返回 nil」，真机日志（20261222_115637）里立刻炸了：
+    /// 体检正在跑那次 11 秒的 FFI 调用，用户这时点「开始模拟」，
+    /// 直接被拒 → `RSD：已有连接在进行中，忽略重复请求` → 会话报错。
+    /// 现在改成信号量排队（最多等 30 秒），体检占着锁时真正要用的那次会等到它结束。
+    /// FFI 不是线程安全的，所以串行必须保留，只是不该把请求丢掉。
+    private static let gate = DispatchSemaphore(value: 1)
 
-    private static func beginOpening() -> Bool {
-        gate.lock()
-        defer { gate.unlock() }
-        if isOpening { return false }
-        isOpening = true
-        return true
+    private static func beginOpening(waiting seconds: TimeInterval = 30) -> Bool {
+        gate.wait(timeout: .now() + seconds) == .success
     }
 
     private static func endOpening() {
-        gate.lock()
-        isOpening = false
-        gate.unlock()
+        gate.signal()
     }
 
-    /// 已经证实「连上去立刻被 RST」的端口，5 分钟内不再重复试。
-    /// 真机日志里的 52748 / 61847 / 49152 就是这种：mDNS 广播还在，监听早就没了。
+    /// 单次连接里最多叫几次 FFI。
+    /// 真机上 `tunnel_create_rppairing` 撞到「假接受」的端口要 11 秒才 RST，
+    /// 9 个候选就是 99 秒 —— 上限压到 2 次，配合 16 秒预算才可控。
+    private static let maxFFIAttempts = 2
+    private static var ffiAttempts = 0
+
+    /// 已经证实「连上去立刻被 RST」的端口，短时间内不再重复试。
+    /// v1.0.38：300 → 60 秒。体检刚把端口标死、用户紧接着点「开始模拟」时，
+    /// 5 分钟的缓存会让这次连接直接秒失败，体验上像「坏了」。
+    /// 一分钟够挡掉连续重试，又不至于把刚活过来的端口一直挡在门外。
     private static let deadLock = NSLock()
     private static var deadSince: [String: Date] = [:]
-    private static let deadTTL: TimeInterval = 300
+    private static let deadTTL: TimeInterval = 60
 
     private static func recentlyDead(_ key: String) -> Bool {
         deadLock.lock()
@@ -158,11 +164,12 @@ public final class RSDTunnel {
         lastFailure = ""
 
         guard beginOpening() else {
-            lastFailure = "上一次连接还在进行中，已忽略这次重复请求"
-            TraceLog.step("RSD：已有连接在进行中，忽略重复请求")
+            lastFailure = "上一次连接 30 秒还没结束，已放弃这次请求"
+            TraceLog.step("RSD：等前一次连接超时（30 秒），放弃这次请求")
             return nil
         }
         defer { endOpening() }
+        ffiAttempts = 0
 
         guard let symbols = try? IDeviceFFI.shared.sharedSymbols() else {
             lastFailure = "IDevice.framework 符号不可用"
@@ -306,7 +313,6 @@ public final class RSDTunnel {
         var notes: [String] = []
         notes.append("mDNS：\(peers.count) 个广播（\(peers.map { $0.display }.joined(separator: "；"))）")
 
-        var skippedDead = 0
         for attempt in attempts {
             if Date() > deadline {
                 notes.append("超过时间预算，剩余候选未试")
@@ -316,15 +322,16 @@ public final class RSDTunnel {
             let key = "\(attempt.host):\(attempt.port)"
 
             if recentlyDead(key) {
-                skippedDead += 1
                 notes.append("\(key)：刚确认没有监听，跳过")
                 continue
             }
 
-            // v1.0.37：进 FFI 之前先用 0.5 秒非阻塞 connect 探一次。
-            // 真机日志（20261222_112005）里每个死端口要耗 4~6 秒 —— FFI 内部自己超时，
-            // 9 个候选加起来 58 秒，这就是「一直卡着建立」的真正原因。
-            // 端口有监听才值得把 FFI 叫起来；没监听的话 connect 立刻 RST，几十毫秒就过。
+            // 进 FFI 之前先用 0.5 秒非阻塞 connect 探一次。
+            // 注意（20261222_115637 实测）：回环隧道会**先合成 SYN-ACK**，
+            // 所以 10.7.0.1:<port> 这类地址即使没人监听也会显示「可连」，
+            // RST 要等反射到本机内核才回来。预检对 127.0.0.1（真实回环，
+            // 拒绝是立即的）有效，对隧道地址只能算粗略过滤 —— 因此下面还压了
+            // FFI 次数上限，避免被「假接受」拖到 11 秒 × 9 个候选。
             let reach = LinkProbe.canConnect(host: attempt.host, port: attempt.port, timeout: 0.5)
             if !reach.ok {
                 markDead(key)
@@ -333,6 +340,13 @@ public final class RSDTunnel {
                 continue
             }
 
+            if ffiAttempts >= maxFFIAttempts {
+                notes.append("已试满 \(maxFFIAttempts) 个端口就停了 —— 真机上每个没监听的端口要耗约 11 秒，"
+                             + "再往下试只是让用户干等。")
+                TraceLog.step("RSD：已试满 \(maxFFIAttempts) 个端口，停止本轮")
+                break
+            }
+            ffiAttempts += 1
             TraceLog.step("RSD：\(key) 可连，交给 FFI 建隧道（\(attempt.label)）")
             var adapter: UnsafeMutableRawPointer?
             var handshake: UnsafeMutableRawPointer?
@@ -361,10 +375,14 @@ public final class RSDTunnel {
             return made
         }
 
-        if skippedDead == attempts.count {
-            notes.append("所有候选端口都是「广播还在、监听已经没了」—— "
-                         + "在 Gnoix 里把「回环 VPN」关掉再打开，或锁屏再解锁，让设备重新广播后再点重连。")
-        }
+        // 走到这里说明路线 A 没成功。真机日志（20261222_115637）显示：
+        // 回环隧道会先「合成」SYN-ACK（所以预检显示可连），等真正反射到本机内核、
+        // 发现没人在监听才回 RST —— 也就是说广播的端口全是死的。
+        // 这个监听器是跟回环隧道一起建的，隧道重连过它就成了孤儿，只能靠重启设备重建。
+        let portsText = Set(attempts.map { $0.port }).sorted().map(String.init).joined(separator: " / ")
+        notes.append("设备广播的 RSD 端口（\(portsText)）全部无响应。"
+                     + "这个监听器是跟回环隧道一起建立的，隧道重连过它就会失效 —— "
+                     + "重启 iPhone 后再点「重连」；或先在 Gnoix 里断开、再连一次「回环 VPN」。")
         failure = notes.joined(separator: "\n")
         return nil
     }
