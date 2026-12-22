@@ -130,10 +130,7 @@ public struct SettingsScreen: View {
         .onChange(of: mapStyle) { vm.setString($0, for: "wrappin.mapStyle") }
         .confirmationDialog("清空收藏、历史、路线与最近搜索？", isPresented: $showingClearConfirm, titleVisibility: .visible) {
             Button("清空", role: .destructive) {
-                vm.favourites.clearFavourites()
-                vm.favourites.clearHistory()
-                vm.favourites.clearRoutes()
-                vm.favourites.clearRecents()
+                vm.clearSavedData()
             }
             Button("取消", role: .cancel) {}
         }

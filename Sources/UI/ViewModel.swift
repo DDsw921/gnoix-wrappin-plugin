@@ -326,9 +326,60 @@ public final class WrapPinViewModel: ObservableObject {
 
     // MARK: 收藏
 
+    /// 收藏数据的变更计数。
+    ///
+    /// v1.0.45：`FavouritesStore` 是纯文件读写，没有 Combine 发布 ——
+    /// 收藏按钮点下去只改了磁盘上的 JSON，没有任何东西通知 SwiftUI，
+    /// 于是卡片上的爱心不变色、再点也不会取消（真机反馈）。
+    /// 这里用一个计数器把「收藏变了」这件事推给视图，卡片和设置页的计数都能立刻刷新。
+    @Published public private(set) var favouritesRevision = 0
+
+    /// 这个点是不是已经收藏过（5 米内算同一个点）。
+    public func isFavourite(_ place: Place?) -> Bool {
+        guard let place else { return false }
+        return favourites.favourites().contains { item in
+            GeoMath.distance(from: item.coordinate.deviceCoordinate,
+                             to: place.coordinate.deviceCoordinate) < 5
+        }
+    }
+
     public func addFavourite(_ place: Place) {
         favourites.addFavourite(name: place.name, coordinate: place.coordinate)
+        favouritesRevision &+= 1
         logger.log("[WrapPin] 已收藏 \(place.displayTitle)", level: .info, tag: "favourite")
+    }
+
+    /// 取消收藏。视图层不要再直接调 `favourites.removeFavourite`，
+    /// 否则计数器不动，界面又变成不刷新的老样子。
+    public func removeFavourite(id: UUID) {
+        favourites.removeFavourite(id: id)
+        favouritesRevision &+= 1
+        logger.log("[WrapPin] 已取消收藏", level: .info, tag: "favourite")
+    }
+
+    /// 设置页「清空全部本地数据」：清完顺手推一次刷新，否则页面上的计数还是旧的。
+    public func clearSavedData() {
+        favourites.clearFavourites()
+        favourites.clearHistory()
+        favourites.clearRoutes()
+        favourites.clearRecents()
+        favouritesRevision &+= 1
+        logger.log("[WrapPin] 已清空收藏 / 历史 / 路线 / 最近搜索", level: .info, tag: "favourite")
+    }
+
+    /// 收藏 / 取消收藏当前选中的点，返回操作后是否处于「已收藏」。
+    @discardableResult
+    public func toggleFavourite() -> Bool {
+        guard let place = selectedPlace else { return false }
+        if let existing = favourites.favourites().first(where: { item in
+            GeoMath.distance(from: item.coordinate.deviceCoordinate,
+                             to: place.coordinate.deviceCoordinate) < 5
+        }) {
+            removeFavourite(id: existing.id)
+            return false
+        }
+        addFavourite(place)
+        return true
     }
 
     public func startFavourite(_ favourite: Favourite) {

@@ -837,7 +837,7 @@ public struct RootView: View {
     private func selectionCard(detailsCollapsed: Binding<Bool>) -> some View {
         LocationSelectionCard(
             location: vm.selectedPlace,
-            isFavourite: isFavourite(vm.selectedPlace),
+            isFavourite: vm.isFavourite(vm.selectedPlace),
             isResolvingAddress: false,
             isPaired: vm.pairingRecord != nil,
             state: vm.session.state,
@@ -850,7 +850,7 @@ public struct RootView: View {
             routeError: vm.routeError,
             isCollapsed: detailsCollapsed,
             onCoordinateModeChange: { vm.applyCoordinateMode($0) },
-            onToggleFavourite: { toggleFavourite() },
+            onToggleFavourite: { _ = vm.toggleFavourite() },
             onClearSelection: {
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
                     vm.clearSelection()
@@ -872,25 +872,9 @@ public struct RootView: View {
         )
     }
 
-    private func isFavourite(_ place: Place?) -> Bool {
-        guard let place else { return false }
-        return vm.favourites.favourites().contains { favourite in
-            GeoMath.distance(from: favourite.coordinate.deviceCoordinate,
-                             to: place.coordinate.deviceCoordinate) < 5
-        }
-    }
-
-    private func toggleFavourite() {
-        guard let place = vm.selectedPlace else { return }
-        if let existing = vm.favourites.favourites().first(where: { favourite in
-            GeoMath.distance(from: favourite.coordinate.deviceCoordinate,
-                             to: place.coordinate.deviceCoordinate) < 5
-        }) {
-            vm.favourites.removeFavourite(id: existing.id)
-        } else {
-            vm.addFavourite(place)
-        }
-    }
+    // v1.0.45：收藏的读写与「是否已收藏」都收到 ViewModel 里了。
+    // 原来这两个私有函数直接调 FavouritesStore，而它是纯文件读写、不发通知 ——
+    // 点爱心只改磁盘上的 JSON，SwiftUI 什么都不知道，图标自然不刷新。
 
     private var routePickingHint: some View {
         HStack(spacing: 8) {

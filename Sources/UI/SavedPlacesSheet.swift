@@ -79,7 +79,8 @@ public struct SavedPlacesSheet: View {
             }
             .swipeActions {
                 Button(role: .destructive) {
-                    vm.favourites.removeFavourite(id: item.id)
+                    // v1.0.45：走 ViewModel，顺带把收藏变更推给其它界面
+                    vm.removeFavourite(id: item.id)
                     reload()
                 } label: { Label("删除", systemImage: "trash") }
             }
