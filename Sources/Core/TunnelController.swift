@@ -125,9 +125,9 @@ public final class TunnelController {
         // 真机日志（20261222_115637）里 10.7.0.1:62078 显示可连、utun 却是空的 ——
         // 那是别的代理软件在 TUN 上合成 SYN-ACK，握手是假的，真正拨号才回 RST。
         // 这种情况下必须继续往下走（拉起宿主回环扩展），而不是直接返回「已就绪」。
-        if first.isReady && first.hasLoopbackInterface { return first }
-        if first.isReady && !first.hasLoopbackInterface {
-            TraceLog.step("通道：\(first.headline) 但没有 10.7.x 网卡，疑似假接受 —— 尝试拉起宿主回环扩展")
+        if let current = channel, current.isReady {
+            if current.hasLoopbackInterface { return first }
+            TraceLog.step("通道：\(current.headline) 但没有 10.7.x 网卡，疑似假接受 —— 尝试拉起宿主回环扩展")
         }
 
         // ② iOS 17+ 的 RSD 路线不一定要 VPN：设备在局域网里广播
