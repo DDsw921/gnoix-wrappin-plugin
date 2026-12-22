@@ -70,6 +70,16 @@ public struct LoopbackProbe: Equatable {
 
     public var isReady: Bool { kind != .none }
 
+    /// 是否存在宿主回环隧道的虚拟网卡（utun 上挂着 10.7.x）。
+    ///
+    /// v1.0.39：这个判断比「端口能连」可靠得多。真机日志（20261222_115637）
+    /// 里 10.7.0.1:62078 显示可连、但 utun 是空的 —— 那是别的代理软件
+    /// （小火箭 / WireGuard 之类）在 TUN 上**合成 SYN-ACK**，握手是假的，
+    /// 等真正拨号时才回 RST。宿主的回环隧道一旦在，utun 必然挂 10.7.0.2。
+    public var hasLoopbackInterface: Bool {
+        utunAddress?.contains("10.7.") == true
+    }
+
     /// 通道页上那行标题：`握手成功 · 10.7.0.1:62078`
     public var headline: String {
         guard isReady else { return "未就绪" }
@@ -82,8 +92,16 @@ public struct LoopbackProbe: Equatable {
     /// 给用户看的下一步建议
     public var advice: String {
         switch kind {
-        case .loopbackVPN, .routerReflect:
-            return "通道已打通，可以直接模拟定位。"
+        case .loopbackVPN:
+            return hasLoopbackInterface
+                ? "通道已打通，可以直接模拟定位。"
+                : "10.7.0.1 能连，但没看到 10.7.x 虚拟网卡 —— 握手可能是假的（别的代理软件合成）。请确认 Gnoix 的「回环 VPN」是已连接状态。"
+        case .routerReflect:
+            // 没有 10.7.x 网卡却连得上 10.7.0.1，最常见的解释不是「软路由回流」，
+            // 而是别的代理软件在接管流量并假接受。这点必须说清楚，否则用户会以为已经好了。
+            return hasLoopbackInterface
+                ? "通道已打通（软路由回流），可以直接模拟定位。"
+                : "10.7.0.1 能连，但没有 10.7.x 虚拟网卡：很可能是别的代理软件在假接受（握手是假的）。请先在 Gnoix 里连接「回环 VPN」，再点「重连」。"
         case .selfLAN, .selfLoopback:
             return "走的是本机自连，能用但不稳定；建议在 Gnoix 里打开「回环 VPN」后再试。"
         case .none:

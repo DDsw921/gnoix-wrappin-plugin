@@ -121,7 +121,14 @@ public final class TunnelController {
         //    v1.0.35：以前这里先探 mDNS，会把「回环已通」误判成「无需通道」，
         //    然后 RSD 走 10.7.0.1:<port> 时又要重新摸一遍；顺序换过来更贴近宿主语义。
         let first = await probe()
-        if first.isReady { return first }
+        // v1.0.39：只有「10.7.x 虚拟网卡真的在」才算通道就绪。
+        // 真机日志（20261222_115637）里 10.7.0.1:62078 显示可连、utun 却是空的 ——
+        // 那是别的代理软件在 TUN 上合成 SYN-ACK，握手是假的，真正拨号才回 RST。
+        // 这种情况下必须继续往下走（拉起宿主回环扩展），而不是直接返回「已就绪」。
+        if first.isReady && first.hasLoopbackInterface { return first }
+        if first.isReady && !first.hasLoopbackInterface {
+            TraceLog.step("通道：\(first.headline) 但没有 10.7.x 网卡，疑似假接受 —— 尝试拉起宿主回环扩展")
+        }
 
         // ② iOS 17+ 的 RSD 路线不一定要 VPN：设备在局域网里广播
         //    _remotepairing._tcp，命中并且端口真能连就不用折腾扩展。

@@ -1235,7 +1235,12 @@ public struct RootView: View {
 
     // MARK: 回环通道（对齐宿主「回环 VPN」页）
 
-    private var channelReady: Bool { vm.loopbackChannel?.isReady ?? false }
+    // 绿灯的条件是「10.7.x 网卡真的在」。只看端口能连会被代理软件的假接受骗过去，
+    // 用户以为通道好了、结果模拟定位必失败（v1.0.39，见真机日志 20261222_115637）。
+    private var channelReady: Bool {
+        guard let channel = vm.loopbackChannel else { return false }
+        return channel.isReady && channel.hasLoopbackInterface
+    }
 
     private var channelHeadline: String {
         if let channel = vm.loopbackChannel {
