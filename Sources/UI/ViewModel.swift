@@ -585,7 +585,7 @@ public final class WrapPinViewModel: ObservableObject {
             lines.append(IDeviceFFI.shared.failureDetail)
         }
         lines.append("配对记录：\(pairingRecord?.summary ?? "未导入")")
-        lines.append("链路：只用 mDNS + RPPairing（回环 VPN / CoreDeviceProxy / 经典 lockdown 已移除）")
+        lines.append("链路：mDNS + RPPairing（CoreDeviceProxy / 经典 lockdown 已移除；回环 VPN 只当 10.7.0.1 地址用）")
         flush()
 
         if let here = userLocation.coordinate {
