@@ -233,7 +233,7 @@ public final class RSDTunnel {
                 if !seen.contains(key) {
                     seen.insert(key)
                     attempts.append((peer.host, peer.port,
-                                     (isSelf ? "本机地址" : "广播地址") + " · \(peer.name)"))
+                                     (mine.contains(peer.host) ? "本机地址" : "广播地址") + " · \(peer.name)"))
                 }
             }
         }
