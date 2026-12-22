@@ -196,12 +196,14 @@ struct LocationSelectionCard: View {
             }
 
             MapPanelDetails(progress: isRoutineStatus ? expansion : 1) {
-                Text(statusMessage)
-                    .font(.caption)
-                    .foregroundStyle(isFailure ? .red : .secondary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .transition(.opacity)
+                if !statusMessage.isEmpty {
+                    Text(statusMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .transition(.opacity)
+                }
             }
         }
     }
@@ -381,11 +383,6 @@ struct LocationSelectionCard: View {
     private var isActive: Bool { state.isActive }
     private var isWorking: Bool { state.isBusy }
 
-    private var isFailure: Bool {
-        if case .failed = state { return true }
-        return false
-    }
-
     private var compactPhaseTitle: String {
         switch state {
         case .fixed, .route, .paused: return "正在模拟位置"
@@ -461,8 +458,9 @@ struct LocationSelectionCard: View {
             return "这台 iPhone 正在使用 \(current)。停止并恢复会结束模拟并还原真实位置。"
         case .restoring:
             return "正在恢复真实位置，请保持插件打开直到完成。"
-        case .failed(let message):
-            return message
+        case .failed:
+            // v1.0.41：失败原因由顶部提示条负责（可滚动），这里不再重复一大段红字。
+            return ""
         }
     }
 

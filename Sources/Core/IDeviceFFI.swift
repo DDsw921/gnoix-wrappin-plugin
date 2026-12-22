@@ -437,7 +437,7 @@ public final class IDeviceFFI {
                      ? "自建协议前提：满足（provider + lockdownd 齐备）"
                      : "自建协议前提：不足")
         lines.append(caps.canUseCoreDeviceTunnel
-                     ? "CoreDeviceProxy 隧道：可用（tunnel_create_usb + heartbeat，不需要 mDNS）"
+                     ? "CoreDeviceProxy 隧道：宿主有符号，但插件已不再使用（会 abort 宿主）"
                      : "CoreDeviceProxy 隧道：不可用（缺 tunnel_create_usb 或 heartbeat_connect）")
         return lines.joined(separator: "\n")
     }

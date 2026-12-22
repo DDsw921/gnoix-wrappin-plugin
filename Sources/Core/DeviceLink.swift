@@ -108,11 +108,6 @@ public final class AutoDeviceLink: DeviceLink {
     private static let remotePort: UInt16 = 49_152
     private static let lockdownPort: UInt16 = 62_078
 
-    /// 经典 lockdown 兜底开关，默认关（同 RSDTunnel.allowCoreDeviceProxy）。
-    static var allowLegacyLockdown: Bool {
-        UserDefaults.standard.bool(forKey: "wrappin.tunnel.allowCoreDeviceProxy")
-    }
-
     private let preferred: DeviceLinkKind
     private var active: DeviceLink?
     private var resolved: DeviceLinkKind
@@ -136,20 +131,15 @@ public final class AutoDeviceLink: DeviceLink {
         let caps = IDeviceFFI.shared.capabilities
         let probed = !caps.availableGroups.isEmpty
 
-        var order: [DeviceLinkKind] = [preferred]
+        var order: [DeviceLinkKind] = [preferred].filter { $0 == .rsd || $0 == .dvt }
         // 补上其余路径作为兜底
         for candidate in [DeviceLinkKind.rsd, .dvt] where !order.contains(candidate) {
             order.append(candidate)
         }
-        // v1.0.37：经典 lockdown 的两条路默认不进兜底队列。
-        // 崩溃栈（20261222_112005）是 signal 6，落在 IDevice 内部的 abort ——
-        // lockdownd_connect / start_service 这一族同样有「失败即 abort」的毛病，
-        // 而 iOS 17 上它们本来也拿不到定位服务。真机上这两个分支一旦被走到就是闪退。
-        if Self.allowLegacyLockdown {
-            for candidate in [DeviceLinkKind.lockdownRaw, .lockdown] where !order.contains(candidate) {
-                order.append(candidate)
-            }
-        }
+        // v1.0.41：经典 lockdown / 自建协议两条路彻底移除。
+        // 它们依赖 10.7.0.1:62078 的回环通道，而那条方案在真机上整层是假的
+        // （隧道合成 SYN-ACK）；而且 lockdownd_connect 失败时是在 FFI 里 abort，
+        // 宿主直接闪退。iOS 17 上它们本来也拿不到定位服务。
 
         var failures: [String] = []
         for kind in order {
@@ -160,24 +150,9 @@ public final class AutoDeviceLink: DeviceLink {
                 failures.append("DVT：宿主 IDevice.framework 未编译 location_simulation_*")
                 continue
             }
-            if probed && kind == .lockdown && !caps.lockdownLocationSim {
-                failures.append("Lockdown：宿主 IDevice.framework 未编译 lockdown_location_simulation_*")
-                continue
-            }
-
-            // v1.0.23 防闪退：经典 lockdown 两条路都要求 10.7.0.1:62078 真的可达。
-            // 回环扩展离线时 Rust FFI 的 lockdownd_connect 会直接 abort 宿主，
-            // 而不是返回错误码，所以先在门外探一次。
-            if kind == .lockdownRaw || kind == .lockdown {
-                let probe = LinkProbe.canConnect(host: host, port: Self.lockdownPort, timeout: 0.8)
-                if !probe.ok {
-                    failures.append("回环通道未就绪：\(probe.reason)")
-                    continue
-                }
-            }
 
             let link = Self.make(kind)
-            // DVT 走 remoted(49152)，lockdown 走 62078，RSD 自己靠 mDNS 现查端口
+            // DVT 走 remoted(49152)，RSD 自己靠 mDNS 现查端口
             let targetPort = kind == .dvt ? Self.remotePort : Self.lockdownPort
             do {
                 try link.connect(pairing: pairing, host: host, port: targetPort, hostname: hostname)
@@ -191,9 +166,6 @@ public final class AutoDeviceLink: DeviceLink {
         }
 
         resolved = preferred
-        if !Self.allowLegacyLockdown {
-            failures.append("经典 lockdown：已禁用（真机上失败即 abort 宿主进程，可在 设置 → 高级 打开）")
-        }
         throw IDeviceError(code: -1, subCode: 0,
                            message: "所有链路都连不上\n" + failures.joined(separator: "\n"))
     }
@@ -202,6 +174,7 @@ public final class AutoDeviceLink: DeviceLink {
         switch kind {
         case .rsd: return RSDLocationLink()
         case .dvt: return DVTDiveLink()
+        // v1.0.41 起这两条路不会再被选中（见 connect 里的 order）
         case .lockdown: return LockdownDeviceLink()
         case .lockdownRaw: return SelfMadeLocationSimulation()
         }
@@ -231,11 +204,11 @@ public final class AutoDeviceLink: DeviceLink {
 public enum LinkProbe {
 
     /// POSIX 连接探测：WrapPin 的「Run Connection Check」等价实现。
-    /// 只验证「隧道是否把 10.7.0.1:49152 打通」，不会修改任何位置。
+    /// 只验证「127.0.0.1:<port> 有没有人在监听」，不会修改任何位置。
     ///
     /// v1.0.24 关键修复（宿主卡死根因）：
     /// 之前用的是阻塞式 `connect()` + `SO_SNDTIMEO`，但 **`SO_SNDTIMEO` 只管 send，
-    /// 对 connect 完全无效**。回环通道没开时 10.7.0.1 是不可达地址，SYN 会被丢掉，
+    /// 对 connect 完全无效**。不可达地址的 SYN 会被丢掉，
     /// 阻塞式 connect 要等内核重传完（约 75 秒）才返回 —— 谁在主线程调它谁就冻住。
     /// 现在改成「非阻塞 connect + poll 等超时」，最坏耗时被锁死在 timeout 内。
     public static func canConnect(host: String, port: UInt16, timeout: TimeInterval = 1.2) -> (ok: Bool, reason: String) {
@@ -264,10 +237,10 @@ public enum LinkProbe {
 
         let code = errno
         if code == ECONNREFUSED {
-            return (false, "\(host):\(port) 拒绝连接，隧道可能未把流量反射到本机")
+            return (false, "\(host):\(port) 拒绝连接（这个端口上没有监听）")
         }
         if code == ETIMEDOUT {
-            return (false, "连接 \(host):\(port) 超时，请确认回环隧道已连接")
+            return (false, "连接 \(host):\(port) 超时，端口没有响应")
         }
         guard code == EINPROGRESS || code == EALREADY else {
             return (false, "连接失败（errno \(code)）")
@@ -278,7 +251,7 @@ public enum LinkProbe {
         var descriptor = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
         let ready = poll(&descriptor, 1, millis)
         if ready == 0 {
-            return (false, "连接 \(host):\(port) 超时（\(millis)ms），请确认回环隧道已连接")
+            return (false, "连接 \(host):\(port) 超时（\(millis)ms），端口没有响应")
         }
         if ready < 0 {
             return (false, "连接 \(host):\(port) 探测失败（poll errno \(errno)）")
@@ -291,10 +264,10 @@ public enum LinkProbe {
         }
         if soError == 0 { return (true, "已连通 \(host):\(port)") }
         if soError == ECONNREFUSED {
-            return (false, "\(host):\(port) 拒绝连接，隧道可能未把流量反射到本机")
+            return (false, "\(host):\(port) 拒绝连接（这个端口上没有监听）")
         }
         if soError == ETIMEDOUT || soError == EHOSTUNREACH || soError == ENETUNREACH {
-            return (false, "连接 \(host):\(port) 超时，请确认回环隧道已连接")
+            return (false, "连接 \(host):\(port) 超时，端口没有响应")
         }
         return (false, "连接失败（errno \(soError)）")
     }

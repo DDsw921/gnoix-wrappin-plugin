@@ -68,18 +68,12 @@ public final class WrapPinViewModel: ObservableObject {
     @Published public var diagnostics: String = ""
     /// 当前正在模拟的地点名（用于「当前使用 X。更新后将移动到 Y。」文案）
     @Published public var activePlaceName: String?
-    /// 本地回环通道（LocalDevVPN / 宿主回环扩展）没就绪时的提示面板
-    @Published public var showLoopbackSheet = false
     /// 上一次运行是否死在连接过程中（崩溃后重开 App 时能提示死在哪一步）。
     @Published public var previousCrash: String? = TraceLog.crashedMidway
     @Published public var keepAliveEnabled: Bool
-    /// 宿主当前是否在蜂窝网络：回环通道（10.7.0.1）在蜂窝下常连不上，提示文案要跟着换
+    /// 宿主当前是否在蜂窝网络（「连接状态」里显示网络环境）
     @Published public private(set) var isOnCellular = false
 
-    /// v1.0.35：回环通道体检结果（通道类型 / endpoint / utun），对齐宿主「回环 VPN」页。
-    @Published public var loopbackChannel: LoopbackProbe?
-    /// 「检测」按钮是否正在跑
-    @Published public var isDetectingChannel = false
     /// v1.0.37：连接过程的实时进度（轨迹的最后一步），显示在「建立中」下面。
     /// 以前那段转圈是静止的，用户根本分不清是在干活还是已经卡死。
     @Published public var progressText: String = ""
@@ -119,11 +113,6 @@ public final class WrapPinViewModel: ObservableObject {
             .sink { [weak self] _ in
                 guard let self else { return }
                 self.objectWillChange.send()
-                // objectWillChange 在属性写入前发出，延一拍再看 lastError 才是新值
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, !self.session.state.isActive else { return }
-                    self.showLoopbackIfNeeded()
-                }
             }
             .store(in: &cancellables)
 
@@ -349,8 +338,6 @@ public final class WrapPinViewModel: ObservableObject {
             if session.state.isActive {
                 activePlaceName = place.displayTitle
                 favourites.recordHistory(name: place.name, coordinate: place.coordinate)
-            } else {
-                showLoopbackIfNeeded()
             }
         }
     }
@@ -364,8 +351,6 @@ public final class WrapPinViewModel: ObservableObject {
             activePlaceName = place.displayTitle
             favourites.recordHistory(name: place.displayTitle, coordinate: place.coordinate)
             rememberLastTarget(place)
-        } else {
-            showLoopbackIfNeeded()
         }
     }
 
@@ -420,8 +405,6 @@ public final class WrapPinViewModel: ObservableObject {
         await session.startFixed(place)
         if session.state.isActive {
             activePlaceName = place.displayTitle
-        } else {
-            showLoopbackIfNeeded()
         }
     }
 
@@ -440,53 +423,10 @@ public final class WrapPinViewModel: ObservableObject {
                                 to: place.coordinate.deviceCoordinate) > 5
     }
 
-    /// 通道/会话失败时，若根因是本地回环 App 没开，就弹提示面板（而不是只留一行红字）。
-    private func showLoopbackIfNeeded() {
-        guard !showLoopbackSheet else { return }
-        let text = session.lastError ?? ""
-        let hint = text.contains("回环") || text.contains("62078") || text.contains("49152")
-            || text.contains("utun") || text.contains("隧道")
-        guard hint else { return }
-        TraceLog.step("提示：本地回环通道未就绪，等待用户打开 LocalDevVPN")
-        showLoopbackSheet = true
-    }
-
-    /// 提示面板里的「重试检测」：重新探一遍通道，通了就关面板。
-    public func retryLoopbackChannel() async -> Bool {
-        let state = await tunnel.ensureReady()
-        loopbackChannel = tunnel.channel
-        if state.isReady {
-            showLoopbackSheet = false
-            return true
-        }
-        return false
-    }
-
-    /// 「连接状态」→「回环通道」→「检测」：完整探一遍（含本机自连候选），
-    /// 结果直接落到 `loopbackChannel`，UI 上就是宿主那行「握手成功 · 10.7.0.1:62078」。
-    ///
-    /// - Parameter detailed: `false` 只做快速判定（0.3s 上限），面板一打开就用它，
-    ///   别让用户干等 1~2 秒的完整体检。
-    @discardableResult
-    public func detectLoopbackChannel(detailed: Bool = true) async -> LoopbackProbe? {
-        isDetectingChannel = true
-        if detailed {
-            let probe = await tunnel.detailedProbe()
-            loopbackChannel = probe
-            isDetectingChannel = false
-            logger.log("[WrapPin] 通道体检：\(probe.headline)", level: .info, tag: "tunnel")
-            return probe
-        }
-        _ = await tunnel.probe()
-        loopbackChannel = tunnel.channel
-        isDetectingChannel = false
-        return tunnel.channel
-    }
-
     // MARK: 路线编排
 
     /// 「重连」：清掉端口负面缓存再重新体检。
-    /// 设备重启 / 回环 VPN 重连后，RSD 端口会换一个，旧端口的失败记录不该继续挡路。
+    /// 设备重启后 RSD 端口会换一个，旧端口的失败记录不该继续挡路。
     public func retryConnect() async {
         RSDTunnel.clearDeadCache()
         TraceLog.step("重连：已清空端口负面缓存，重新体检")
@@ -645,7 +585,7 @@ public final class WrapPinViewModel: ObservableObject {
             lines.append(IDeviceFFI.shared.failureDetail)
         }
         lines.append("配对记录：\(pairingRecord?.summary ?? "未导入")")
-        lines.append("崩溃防护：CoreDeviceProxy / 经典 lockdown 已禁用（真机上会 abort 宿主）")
+        lines.append("链路：只用 mDNS + RPPairing（回环 VPN / CoreDeviceProxy / 经典 lockdown 已移除）")
         flush()
 
         if let here = userLocation.coordinate {
@@ -657,16 +597,10 @@ public final class WrapPinViewModel: ObservableObject {
         }
         flush()
 
-        progressText = "正在探测回环通道…"
-        let channelState = await tunnel.probe()
-        if let channel = tunnel.channel {
-            loopbackChannel = channel
-            lines.append("通道：\(channel.headline)")
-            if let utun = channel.utunAddress { lines.append("  · utun：\(utun)") }
-            lines.append("  · 判定：\(channel.advice)")
-        } else {
-            lines.append("通道：\(channelState.label)")
-        }
+        progressText = "正在探测本机端口…"
+        let selfState = await tunnel.probe()
+        lines.append("直连：\(TunnelController.selfHost)（插件与设备同机，不走任何 VPN）")
+        lines.append("  · 49152：\(selfState.isReady ? "可连" : "未监听（正常，没连开发者服务时就是拒绝）")")
         flush()
 
         // iOS 17+ 关键一步：设备靠 mDNS 广播 remotepairing 端口，不走固定端口。
@@ -687,14 +621,14 @@ public final class WrapPinViewModel: ObservableObject {
         flush()
 
         if let record = pairing.load() {
-            progressText = "正在建 RSD 隧道（最多 12 秒，端口预检后才会进 FFI）…"
-            lines.append("RSD：开始建隧道（预算 12 秒，端口先预检）")
+            progressText = "正在建 RSD 隧道（最多 16 秒，端口预检后才会进 FFI）…"
+            lines.append("RSD：开始建隧道（预算 16 秒，端口先预检）")
             flush()
             let hostname = preferences.string(forKey: "wrappin.host.name") ?? "Gnoix"
             let rsdLines = await Task.detached(priority: .userInitiated) {
                 let report = RSDProbe.run(pairing: record.data,
-                                          host: TunnelController.loopbackHost,
-                                          port: TunnelController.lockdownPort,
+                                          host: "127.0.0.1",
+                                          port: 62_078,
                                           hostname: hostname)
                 var out: [String] = ["RSD：\(report.ok ? "隧道已建立" : "未建立")"]
                 out.append(contentsOf: report.lines.map { "  \($0)" })
@@ -706,18 +640,15 @@ public final class WrapPinViewModel: ObservableObject {
         }
         flush()
 
-        // v1.0.24：这两次 TCP 探测也丢到后台，避免点「刷新」时界面僵住。
-        progressText = "正在探测 62078 / 49152…"
-        let host = TunnelController.loopbackHost
-        let remotePort = TunnelController.remotePairingPort
-        let lockdownPort = TunnelController.lockdownPort
+        // v1.0.24：TCP 探测丢到后台，避免点「刷新」时界面僵住。
+        progressText = "正在探测本机 49152 / 62078…"
         let ports = await Task.detached(priority: .userInitiated) { () -> (ok: Bool, reason: String, ok2: Bool, reason2: String) in
-            let link = LinkProbe.canConnect(host: host, port: remotePort, timeout: 1.0)
-            let lockdown = LinkProbe.canConnect(host: host, port: lockdownPort, timeout: 1.0)
+            let link = LinkProbe.canConnect(host: "127.0.0.1", port: 49_152, timeout: 1.0)
+            let lockdown = LinkProbe.canConnect(host: "127.0.0.1", port: 62_078, timeout: 1.0)
             return (link.ok, link.reason, lockdown.ok, lockdown.reason)
         }.value
-        lines.append("49152：\(ports.ok ? "可达" : ports.reason)")
-        lines.append("62078：\(ports.ok2 ? "可达" : ports.reason2)")
+        lines.append("127.0.0.1:49152：\(ports.ok ? "可达" : ports.reason)")
+        lines.append("127.0.0.1:62078：\(ports.ok2 ? "可达" : ports.reason2)")
         lines.append("会话状态：\(session.state.label)")
         if let error = session.lastError { lines.append("最近错误：\(error)") }
         lines.append("上次连接步骤：\(TraceLog.lastLine ?? "无")")

@@ -4,17 +4,13 @@
 //
 //  走 RSD 的定位模拟链路（iOS 17+ 唯一可行的路）。
 //
-//  完整链路（两条路线共用后半段）：
+//  完整链路（v1.0.41 起只有这一条）：
 //
-//   路线 A（默认，v1.0.11 起）：CoreDeviceProxy，不依赖 mDNS
-//      lockdown provider(10.7.0.1:62078) + Marco/Polo 保活
-//      tunnel_create_usb(provider)          → adapter + handshake
-//
-//   路线 B（兜底）：mDNS + RPPairing
+//    mDNS + RPPairing
 //      Bonjour 找 _remotepairing._tcp      → 拿到动态端口
 //      tunnel_create_rppairing(该端口)      → adapter + handshake（RSD 隧道）
 //
-//   共用后半段：
+//  共用后半段：
 //      rsd_get_services(handshake)          → 服务清单（含端口）
 //      ① com.apple.dt.simulatelocation      → adapter_connect + 裸命令帧
 //      ② com.apple.instruments.dtservicehub → adapter_connect + DTX（v1.0.16）
@@ -52,11 +48,6 @@ public final class RSDTunnel {
     public private(set) var services: [Service] = []
     /// 建链过程的人话记录，失败时拼进错误文案。
     public internal(set) var notes: [String] = []
-
-    /// CoreDeviceProxy 路线用的 Marco/Polo 保活（RPPairing 路线为 nil）
-    var heartbeat: HeartbeatKeeper?
-    /// provider 只保引用不释放：失败路径上 Rust Drop 会 abort
-    var retainedProvider: UnsafeMutableRawPointer?
 
     private let ffi = IDeviceFFI.shared
 
@@ -138,16 +129,6 @@ public final class RSDTunnel {
         deadLock.unlock()
     }
 
-    /// CoreDeviceProxy 兜底开关，默认关。
-    ///
-    /// 为什么默认关：崩溃栈（20261222_112005 的 CrashGuard 记录，signal 6 = abort）是
-    ///   WrapPinLocation CoreDeviceTunnel.open → IDevice heartbeat_connect → abort
-    /// 这个 abort 发生在 FFI 内部，Swift 的 do/catch 接不住，宿主进程直接没了。
-    /// 也就是说「兜底」这条路一旦被走到，用户看到的就是闪退 —— 宁可明确报错。
-    static var allowCoreDeviceProxy: Bool {
-        UserDefaults.standard.bool(forKey: "wrappin.tunnel.allowCoreDeviceProxy")
-    }
-
     public static func open(pairing: Data, hostname: String) -> RSDTunnel? {
         TraceLog.step("RSD：搜索设备 remotepairing 端口")
         let peers = RemotePairingBrowser.discover()
@@ -156,10 +137,10 @@ public final class RSDTunnel {
 
     /// 复用已经搜到的广播，避免重复 mDNS（诊断路径会先列广播再建隧道）。
     ///
-    /// 顺序：**先 mDNS + RPPairing，最多 3 轮重扫**；CoreDeviceProxy 默认不走。
-    /// 为什么 RPPairing 优先：我们手里是 RPPairing 配对文件，只有
-    /// `tunnel_create_rppairing` 认它；CoreDeviceProxy 走的是经典 lockdownd 会话，
-    /// 而经典会话要的是经典配对记录（HostID/RootCertificate 那套），我们并没有。
+    /// v1.0.41：只剩 mDNS + RPPairing 一条路。
+    /// 我们手里是 RPPairing 配对文件，只有 `tunnel_create_rppairing` 认它；
+    /// 原来的 CoreDeviceProxy 走经典 lockdownd 会话（要 HostID/RootCertificate），
+    /// 我们并没有那套配对记录 —— 而且它失败时是在 FFI 里 abort，宿主直接闪退。
     public static func open(pairing: Data, hostname: String, peers: [RPPeer]) -> RSDTunnel? {
         lastFailure = ""
 
@@ -180,15 +161,12 @@ public final class RSDTunnel {
         var failures: [String] = []
         var current = peers
 
-        // —— 路线 A：mDNS + RPPairing，最多 3 轮 ——
-        // v1.0.37：以前是「失败一次 → 重新浏览一次 → 再失败就退 CoreDeviceProxy」。
-        // 问题在于最后那步会 abort 宿主，而重扫这一轮其实常常能等到新鲜广播。
-        // 现在把重扫做成最多 3 轮，配上端口预检（见 rppairing），单轮只要几百毫秒，
-        // 三轮加起来也远小于原来的 58 秒。
+        // —— mDNS + RPPairing，最多 3 轮 ——
+        // 重扫一轮只要几百毫秒（端口预检 + FFI 次数上限），三轮加起来远小于原来的 58 秒。
         for round in 1...3 {
             if Date() > deadline {
-                failures.append("路线 A：超过 \(Int(budget)) 秒预算，停止重试")
-                TraceLog.step("RSD：超过时间预算，停止重试路线 A")
+                failures.append("超过 \(Int(budget)) 秒预算，停止重试")
+                TraceLog.step("RSD：超过时间预算，停止重试")
                 break
             }
             if round > 1 {
@@ -207,41 +185,6 @@ public final class RSDTunnel {
             if !rpFailure.isEmpty {
                 failures.append(round == 1 ? rpFailure : "第 \(round) 轮：\n\(rpFailure)")
             }
-        }
-
-        // —— 路线 B：CoreDeviceProxy（默认关闭，见 allowCoreDeviceProxy 注释）——
-        guard allowCoreDeviceProxy else {
-            TraceLog.step("RSD：跳过 CoreDeviceProxy（默认禁用，避免宿主 abort）")
-            failures.append("CoreDeviceProxy：已禁用。上次崩溃栈显示 heartbeat_connect 在 IDevice 内 abort(signal 6)，"
-                            + "会把宿主进程直接带走，所以这条路默认不走。")
-            lastFailure = failures.joined(separator: "\n\n")
-            return nil
-        }
-
-        // v1.0.30：进来之前先花 1 秒探一下回环的 62078 通不通。
-        // 不通就别进 —— `heartbeat_connect` 会在这条死 provider 上阻塞几十秒，
-        // 而它返回时这次尝试早被放弃，v1.0.29 的闪退正是这么来的。
-        let probe = LinkProbe.canConnect(host: TunnelController.loopbackHost,
-                                         port: TunnelController.lockdownPort,
-                                         timeout: 1.0)
-        if !probe.ok {
-            TraceLog.step("RSD：回环 62078 不通，跳过 CoreDeviceProxy（\(probe.reason)）")
-            failures.append("CoreDeviceProxy：回环 \(TunnelController.loopbackHost):\(TunnelController.lockdownPort) 不通，未尝试（\(probe.reason)）")
-            lastFailure = failures.joined(separator: "\n\n")
-            return nil
-        }
-
-        TraceLog.step("RSD：改试 CoreDeviceProxy（限时 8 秒）")
-        if let core = CoreDeviceTunnel.open(symbols: symbols,
-                                           pairing: pairing,
-                                           host: TunnelController.loopbackHost,
-                                           port: TunnelController.lockdownPort,
-                                           hostname: hostname) {
-            TraceLog.step("RSD：隧道已建立（CoreDeviceProxy）")
-            return core
-        }
-        if !CoreDeviceTunnel.lastFailure.isEmpty {
-            failures.append("CoreDeviceProxy：\n" + CoreDeviceTunnel.lastFailure)
         }
 
         lastFailure = failures.joined(separator: "\n\n")
@@ -275,24 +218,17 @@ public final class RSDTunnel {
             return l && !r
         }
         for peer in ordered where peer.port != 0 {
-            let isSelf = mine.contains(peer.host) || peer.host == "127.0.0.1"
-            // v1.0.14：真机实测 127.0.0.1:<port> 会 ConnectionReset(54)，
-            // 而 10.7.0.1:<port>（宿主回环通道反射）一次就通。先试回环通道。
-            // v1.0.37：同一个 host:port 只试一次 —— 三个广播里常有两三个
-            // 解析到同一个端口，重复试纯属浪费时间。
-            let candidates: [(String, String)] = [
-                (TunnelController.loopbackHost, "回环通道"),
-                ("127.0.0.1", isSelf ? "本机回环" : "本机回环（未确认归属）")
-            ]
-            for (host, tag) in candidates {
-                let key = "\(host):\(peer.port)"
-                guard !seen.contains(key) else { continue }
+            // v1.0.41：只连本机。插件跑在 iPhone 上，设备就是本机，
+            // 127.0.0.1:<广播端口> 就是最短路径 —— 不再绕 10.7.0.1 的回环 VPN。
+            // 同一个 host:port 只试一次：三个广播里常有两三个解析到同一个端口。
+            let key = "127.0.0.1:\(peer.port)"
+            if !seen.contains(key) {
                 seen.insert(key)
-                attempts.append((host, peer.port, "\(tag) · \(peer.name)"))
+                attempts.append(("127.0.0.1", peer.port, "本机回环 · \(peer.name)"))
             }
             // sharedSockaddr 只填 IPv4，IPv6 链路本地塞进去会变成 0.0.0.0
             if !peer.host.isEmpty, peer.host.contains("."),
-               peer.host != "127.0.0.1", peer.host != TunnelController.loopbackHost {
+               peer.host != "127.0.0.1" {
                 let key = "\(peer.host):\(peer.port)"
                 if !seen.contains(key) {
                     seen.insert(key)
@@ -327,11 +263,9 @@ public final class RSDTunnel {
             }
 
             // 进 FFI 之前先用 0.5 秒非阻塞 connect 探一次。
-            // 注意（20261222_115637 实测）：回环隧道会**先合成 SYN-ACK**，
-            // 所以 10.7.0.1:<port> 这类地址即使没人监听也会显示「可连」，
-            // RST 要等反射到本机内核才回来。预检对 127.0.0.1（真实回环，
-            // 拒绝是立即的）有效，对隧道地址只能算粗略过滤 —— 因此下面还压了
-            // FFI 次数上限，避免被「假接受」拖到 11 秒 × 9 个候选。
+            // v1.0.41：候选全是 127.0.0.1（或本机局域网地址），真实回环的拒绝是**立即**返回的，
+            // 所以这个预检现在是真有效的过滤 —— 没监听就一条 FFI 都不调，
+            // 也就不会再出现「预检说可连、FFI 卡 11 秒」的假接受。
             let reach = LinkProbe.canConnect(host: attempt.host, port: attempt.port, timeout: 0.5)
             if !reach.ok {
                 markDead(key)
@@ -375,14 +309,14 @@ public final class RSDTunnel {
             return made
         }
 
-        // 走到这里说明路线 A 没成功。真机日志（20261222_115637）显示：
-        // 回环隧道会先「合成」SYN-ACK（所以预检显示可连），等真正反射到本机内核、
-        // 发现没人在监听才回 RST —— 也就是说广播的端口全是死的。
-        // 这个监听器是跟回环隧道一起建的，隧道重连过它就成了孤儿，只能靠重启设备重建。
+        // 走到这里说明所有广播端口都没能建成隧道。
+        // 真机日志（20261222_115637 / 123755）里 127.0.0.1 上是**立即** ECONNREFUSED ——
+        // 那是真话：设备侧的 remotepairingd 没在这个端口上监听（常见于重启前的旧广播、
+        // 或系统把监听器收回去了）。这个状态插件改不了，只能等设备重新广播。
         let portsText = Set(attempts.map { $0.port }).sorted().map(String.init).joined(separator: " / ")
-        notes.append("设备广播的 RSD 端口（\(portsText)）全部无响应。"
-                     + "这个监听器是跟回环隧道一起建立的，隧道重连过它就会失效 —— "
-                     + "重启 iPhone 后再点「重连」；或先在 Gnoix 里断开、再连一次「回环 VPN」。")
+        notes.append("本机 127.0.0.1 上的 RSD 端口（\(portsText)）全部拒绝连接。"
+                     + "这说明设备侧的 remotepairing 监听器已经失效 —— "
+                     + "重启 iPhone 后再点「重连」，或先把配对文件重新导入一次。")
         failure = notes.joined(separator: "\n")
         return nil
     }
@@ -550,9 +484,6 @@ public final class RSDTunnel {
             TraceLog.step("RSD：服务流已关闭（保留隧道句柄）")
         }
     }
-
-    /// 心跳状态（诊断面板直接展示；nil = 这条路线不需要心跳）
-    public var heartbeatSummary: String? { heartbeat?.summary }
 
     public var isOpen: Bool { adapter != nil && handshake != nil }
 }

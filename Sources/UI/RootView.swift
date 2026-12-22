@@ -28,9 +28,6 @@ public struct RootView: View {
     @State private var showSearchResults = false
     /// 路线模式：点「地图选点」后为 true，提示可以在地图上取点。
     @State private var routePicking = false
-    /// 回环提示面板里的检测状态
-    @State private var checkingLoopback = false
-    @State private var loopbackMessage = "正在检测这台 iPhone…"
 
     @FocusState private var isSearchFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -71,7 +68,7 @@ public struct RootView: View {
                 }
                 precisionOverlay
                 if !isPreciselyPicking {
-                    mapControls
+                    mapControls(availableHeight: geometry.size.height)
                     bottomDock(availableHeight: geometry.size.height)
                 }
                 crashRecoveryOverlay
@@ -90,7 +87,6 @@ public struct RootView: View {
             }
         }
         .sheet(isPresented: $vm.showStatusSheet) { statusSheet }
-        .sheet(isPresented: $vm.showLoopbackSheet) { loopbackSheet }
         .onChange(of: vm.session.state) { _, newState in
             // 离开失败态就允许下一次错误重新弹条
             if case .failed = newState { return }
@@ -169,6 +165,11 @@ public struct RootView: View {
                 }
                 showSearchResults = false
                 vm.pickOnMap(coordinate)
+                // v1.0.41：报错之后卡片可能停在收起档，用户再点地图会以为「弹窗没了」。
+                // 每次选点都把底部卡片拉回中档，保证「选完就能看到开始按钮」。
+                if dockPosition == .collapsed {
+                    setDockPosition(.medium, animated: true)
+                }
             }
             .ignoresSafeArea()
         }
@@ -277,30 +278,56 @@ public struct RootView: View {
     }
 
     private func errorBanner(_ message: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 14))
-                .foregroundStyle(.orange)
+        // v1.0.41：以前整段错误直接铺在 Text 里，链路失败的文案能有二三十行 ——
+        // 顶部条一口气长到半屏，底部卡片的测量高度跟着暴涨，右下角那列浮动按钮
+        // 被 padding 顶到屏幕外（截图里就是「按钮飞走了」）。
+        // 现在标题固定一行，正文限高 + 内部滚动，再长也不会改变整页布局。
+        let title = message.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? message
+        let detail = message.contains("\n")
+            ? String(message.dropFirst(title.count + 1))
+            : ""
 
-            Text(message)
-                .font(.footnote)
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.orange)
+                    .padding(.top, 1)
 
-            Button {
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                    dismissedError = message
+                Text(title)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .lineLimit(2)
+
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                        dismissedError = message
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
                 }
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityLabel("收起错误提示")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("收起错误提示")
+
+            if !detail.isEmpty {
+                ScrollView {
+                    Text(detail)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.bottom, 2)
+                }
+                .frame(maxHeight: 132)
+                .scrollIndicators(.visible)
+                .scrollBounceBehavior(.basedOnSize)
+            }
         }
         .padding(14)
         .liquidGlassSurface(
@@ -310,7 +337,7 @@ public struct RootView: View {
         .frame(maxWidth: 592)
         .padding(.horizontal, 16)
         .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 
     private var searchBar: some View {
@@ -450,8 +477,12 @@ public struct RootView: View {
     // 对齐 WrapPin 的 mapControls：右下角一列 44×44 玻璃圆按钮，
     // 按状态决定出现哪几颗（精确选点 / 查看模拟目标 / 指南针 / 回到我的位置）。
 
-    private var mapControls: some View {
-        VStack(spacing: 0) {
+    private func mapControls(availableHeight: CGFloat) -> some View {
+        // v1.0.41：底部卡片一旦测出异常高度（错误文案很长时会发生），
+        // 这里 `bottomDockHeight + 10` 的 padding 会把整列按钮顶到屏幕外。
+        // 给一个上限：最多让出半屏多一点，按钮永远留在可见区域。
+        let clearance = min(bottomDockHeight, availableHeight * 0.5)
+        return VStack(spacing: 0) {
             Spacer(minLength: 0)
             HStack {
                 Spacer(minLength: 0)
@@ -484,7 +515,7 @@ public struct RootView: View {
                 )
             }
             .padding(.trailing, 16)
-            .padding(.bottom, bottomDockHeight + 10)
+            .padding(.bottom, clearance + 10)
         }
     }
 
@@ -679,12 +710,16 @@ public struct RootView: View {
 
     private func bottomDock(availableHeight: CGFloat) -> some View {
         let hasContent = vm.selectedPlace != nil && !vm.showRoutePanel
+        // v1.0.41：卡片内容高度是「量出来的」，错误文案很长时会被量成几百点，
+        // 于是全屏档直接顶到整屏 —— 地图几乎看不见，右侧浮动按钮也被顶出去。
+        // 这里给内容高度一个上限（屏幕的 55%），超出的部分交给卡片内部滚动。
+        let contentLimit = max(240, availableHeight * 0.55)
         let heights = WarpPinLayoutMetrics.dockHeights(
             availableHeight: availableHeight,
             topClearance: compactHeaderHeight + 8,
             mapControlsHeight: 54,
             compactContentHeight: 176,
-            expandedContentHeight: max(dockContentHeight, 240),
+            expandedContentHeight: min(max(dockContentHeight, 240), contentLimit),
             warningSpace: 0,
             pinsLocationHeader: false
         )
@@ -810,7 +845,10 @@ public struct RootView: View {
             progressText: vm.progressText,
             isActiveTarget: vm.session.state.isActive && !vm.isSimulatingSelection,
             coordinateMode: vm.coordinateMode,
-            routeError: vm.session.state.isActive ? nil : vm.session.lastError,
+            // v1.0.41：这里以前塞的是 session.lastError —— 于是顶部提示条刚说完的
+            // 那一大段链路错误，会在卡片底部用红字再抄一遍，还跟着卡片高度一起把
+            // 布局撑坏。卡片只保留「路线预览失败」这种它自己的错。
+            routeError: vm.routeError,
             isCollapsed: detailsCollapsed,
             onCoordinateModeChange: { vm.applyCoordinateMode($0) },
             onToggleFavourite: { toggleFavourite() },
@@ -965,111 +1003,6 @@ public struct RootView: View {
         .frame(maxWidth: 520)
     }
 
-    // MARK: 本地回环通道提示
-
-    private var loopbackSheet: some View {
-        VStack(spacing: 0) {
-            Capsule()
-                .fill(Color.secondary.opacity(0.28))
-                .frame(width: 36, height: 5)
-                .padding(.top, 8)
-
-            Spacer(minLength: 18)
-
-            ZStack {
-                Circle()
-                    .fill(
-                        LinearGradient(colors: [Color(red: 0.36, green: 0.55, blue: 1.0),
-                                                Color(red: 0.20, green: 0.40, blue: 0.95)],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing)
-                    )
-                    .frame(width: 76, height: 76)
-                Image(systemName: vm.isOnCellular ? "antenna.radiowaves.left.and.right" : "wifi")
-                    .font(.system(size: 30, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
-
-            Text(vm.isOnCellular ? "当前在蜂窝网络" : "需要本地回环通道")
-                .font(.system(size: 22, weight: .semibold))
-                .padding(.top, 18)
-
-            Text(
-                vm.isOnCellular
-                    ? "回环通道走本机网络接口（10.7.0.1），蜂窝下通常连不上。\n请先连上 Wi-Fi，或打开 LocalDevVPN 后再重试。"
-                    : "插件通过 10.7.0.1 访问本机 iPhone 的 62078 / 49152 端口。\n请打开 LocalDevVPN（或宿主内置回环扩展）并连接，\n然后返回重试。"
-            )
-                .font(.system(size: 13.5))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
-                .padding(.top, 10)
-
-            HStack(spacing: 8) {
-                if checkingLoopback {
-                    ProgressView().scaleEffect(0.8)
-                } else {
-                    Image(systemName: "dot.radiowaves.left.and.right")
-                        .font(.system(size: 12))
-                }
-                Text(loopbackMessage)
-                    .font(.system(size: 13, weight: .medium))
-            }
-            .padding(.horizontal, 16)
-            .frame(height: 40)
-            .background(Color.primary.opacity(0.07), in: Capsule())
-            .padding(.top, 20)
-
-            Spacer(minLength: 18)
-
-            VStack(spacing: 10) {
-                Button {
-                    Task {
-                        checkingLoopback = true
-                        loopbackMessage = "正在检测这台 iPhone…"
-                        let ok = await vm.retryLoopbackChannel()
-                        checkingLoopback = false
-                        loopbackMessage = ok ? "通道已就绪，可以继续了" : "仍未连上，请确认 LocalDevVPN 已连接"
-                    }
-                } label: {
-                    Text(checkingLoopback ? "正在检测…" : "重试检测")
-                        .frame(maxWidth: .infinity)
-                }
-                .wrapPinPrimaryButton(tint: .blue)
-                .disabled(checkingLoopback)
-
-                Button {
-                    openLocalDevVPN()
-                } label: {
-                    Text("打开 LocalDevVPN").frame(maxWidth: .infinity)
-                }
-                .wrapPinSecondaryButton()
-
-                Button {
-                    vm.showLoopbackSheet = false
-                } label: {
-                    Text("取消")
-                        .font(.system(size: 14))
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 36)
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 18)
-        }
-        .presentationDetents([.large])
-        .presentationDragIndicator(.hidden)
-    }
-
-    private func openLocalDevVPN() {
-        for scheme in ["localdevvpn://", "LocalDevVPN://"] {
-            guard let url = URL(string: scheme) else { continue }
-            UIApplication.shared.open(url, options: [:], completionHandler: nil)
-            return
-        }
-    }
-
     // MARK: 连接状态
 
     /// 「已就绪」点开后的面板：配对文件入口 + 诊断日志 + 上次连接的步骤轨迹。
@@ -1089,52 +1022,10 @@ public struct RootView: View {
                     }
                 }
 
-                // v1.0.35：对齐宿主 Gnoix 1.3.37「回环 VPN」页的通道体检。
-                // 宿主的隧道是它自己的 NEPacketTunnelProvider（10.7.0.2 ⇄ 10.7.0.1
-                // 源目互换反射），插件是动态库带不了扩展，所以这里只做两件事：
-                // 说清「命中哪条路」，以及通道没起来时给出可执行的下一步。
+                // v1.0.41：原来的「回环通道体检」整段删掉 —— 宿主回环 VPN 那条路
+                // 在真机上整层是假的（隧道合成 SYN-ACK），插件现在直接连 127.0.0.1。
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 8) {
-                            Circle()
-                                .fill(channelReady ? Color.green : Color.orange)
-                                .frame(width: 7, height: 7)
-                            Text(channelHeadline)
-                                .font(.system(size: 13, weight: .semibold))
-                            Spacer(minLength: 8)
-                            Button {
-                                Task { await vm.detectLoopbackChannel() }
-                            } label: {
-                                if vm.isDetectingChannel {
-                                    ProgressView().scaleEffect(0.7)
-                                } else {
-                                    Text("检测").font(.system(size: 12, weight: .medium))
-                                }
-                            }
-                            .buttonStyle(.borderless)
-                            .disabled(vm.isDetectingChannel)
-                        }
-                        Text(channelAdvice)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if !channelReady {
-                            HStack(spacing: 14) {
-                                Button("启动回环通道") {
-                                    Task {
-                                        vm.isDetectingChannel = true
-                                        _ = await vm.retryLoopbackChannel()
-                                        await vm.detectLoopbackChannel()
-                                    }
-                                }
-                                Button("系统 VPN 设置") { openSystemVPNSettings() }
-                            }
-                            .font(.system(size: 12, weight: .medium))
-                            .buttonStyle(.borderless)
-                            .padding(.top, 2)
-                        }
-                        // v1.0.37：端口换新后旧端口的失败记录不该继续挡路 ——
-                        // 清负面缓存 + 重扫广播 + 重新体检。
                         HStack(spacing: 14) {
                             Button(vm.isCheckingConnection ? "体检中…" : "重连") {
                                 Task { await vm.retryConnect() }
@@ -1149,13 +1040,14 @@ public struct RootView: View {
                         }
                         .font(.system(size: 12, weight: .medium))
                         .buttonStyle(.borderless)
+                        Text("插件与设备是同一台机器，直接连 127.0.0.1 上设备广播的 RSD 端口，不经过任何 VPN。")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     LabeledContent("网络环境", value: vm.isOnCellular ? "蜂窝网络" : "Wi-Fi 局域网")
-                    if let utun = vm.loopbackChannel?.utunAddress {
-                        LabeledContent("虚拟网卡", value: utun)
-                    }
                 } header: {
-                    Text("本地直连与局域网通道")
+                    Text("设备直连")
                 }
 
                 Section("配对文件") {
@@ -1207,12 +1099,6 @@ public struct RootView: View {
             }
             .navigationTitle("连接状态")
             .navigationBarTitleDisplayMode(.inline)
-            .task {
-                // 打开面板就静默探一次通道（快速判定，0.3s 上限），省得用户还要先点「检测」
-                if vm.loopbackChannel == nil {
-                    await vm.detectLoopbackChannel(detailed: false)
-                }
-            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
@@ -1230,36 +1116,6 @@ public struct RootView: View {
                     Button("完成") { vm.showStatusSheet = false }
                 }
             }
-        }
-    }
-
-    // MARK: 回环通道（对齐宿主「回环 VPN」页）
-
-    // 绿灯的条件是「10.7.x 网卡真的在」。只看端口能连会被代理软件的假接受骗过去，
-    // 用户以为通道好了、结果模拟定位必失败（v1.0.39，见真机日志 20261222_115637）。
-    private var channelReady: Bool {
-        guard let channel = vm.loopbackChannel else { return false }
-        return channel.isReady && channel.hasLoopbackInterface
-    }
-
-    private var channelHeadline: String {
-        if let channel = vm.loopbackChannel {
-            return channel.verified ? "握手成功 · \(channel.endpoint)" : channel.headline
-        }
-        return "未检测 · 点右侧「检测」"
-    }
-
-    private var channelAdvice: String {
-        vm.loopbackChannel?.advice
-            ?? "插件通过 10.7.0.1 访问本机 iPhone 的 62078 / 49152。\n在 Gnoix 里打开「回环 VPN」后点「检测」。"
-    }
-
-    private func openSystemVPNSettings() {
-        // 插件不能直接拉起宿主的「回环 VPN」页，只能把用户送到系统 VPN 列表
-        for text in ["App-prefs:root=General&path=VPN", UIApplication.openSettingsURLString] {
-            guard let url = URL(string: text) else { continue }
-            UIApplication.shared.open(url, options: [:], completionHandler: nil)
-            return
         }
     }
 
@@ -1295,10 +1151,7 @@ public struct RootView: View {
             "配对文件：\(vm.pairingRecord?.summary ?? "未导入")",
             "会话状态：\(vm.session.state.label)"
         ]
-        if let channel = vm.loopbackChannel {
-            let utun = channel.utunAddress.map { "｜\($0)" } ?? ""
-            lines.append("通道：\(channel.headline)\(utun)")
-        }
+        lines.append("直连：127.0.0.1（插件与设备同机，不走任何 VPN）")
         if let crash = vm.previousCrash {
             lines.append("上次连接中途退出：\(crash)")
         }

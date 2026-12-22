@@ -36,7 +36,7 @@ public enum RSDProbe {
         // 1. 广播
         let peers = RemotePairingBrowser.discover()
         if peers.isEmpty {
-            report.lines.append("mDNS：没搜到 _remotepairing._tcp 广播（不影响 CoreDeviceProxy 路线）")
+            report.lines.append("mDNS：没搜到 _remotepairing._tcp 广播（设备没在广播 RSD 端口，无法建链）")
             TraceLog.step("RSD 探测：没有广播")
         } else {
             report.lines.append("mDNS：\(peers.count) 个广播")
@@ -60,9 +60,6 @@ public enum RSDProbe {
         report.adapter = tunnel.adapter
         report.handshake = tunnel.handshake
         report.lines.append("RSD 隧道：已建立 \(tunnel.endpointText)")
-        if let beat = tunnel.heartbeatSummary {
-            report.lines.append("Marco/Polo：\(beat)")
-        }
         for note in tunnel.notes.prefix(3) {
             report.lines.append("  · \(note)")
         }

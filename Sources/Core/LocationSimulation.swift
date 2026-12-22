@@ -62,7 +62,7 @@ public final class SelfMadeLocationSimulation: DeviceLink {
         guard reachable.ok else {
             TraceLog.step("自建协议：\(reachable.reason)，跳过 FFI 调用")
             throw IDeviceError(code: -1, subCode: 0,
-                               message: "回环通道未就绪：\(reachable.reason)")
+                               message: "端口未就绪：\(reachable.reason)")
         }
 
         let symbols = try ffi.sharedSymbols()

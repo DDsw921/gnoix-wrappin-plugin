@@ -104,7 +104,7 @@ public struct PairingSheet: View {
                 }
 
                 Section("连接前提") {
-                    Text("还需要一条到 10.7.0.1 的通道：宿主内置回环扩展（推荐）、LocalDevVPN，或其它能反射本机 49152 端口的隧道 App。")
+                    Text("插件与设备在同一台机器上，直接连 127.0.0.1 上设备广播的 RSD 端口，不需要任何 VPN 或回环通道。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

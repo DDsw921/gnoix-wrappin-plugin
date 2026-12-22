@@ -73,19 +73,16 @@ public final class LocationSession: ObservableObject {
             return
         }
 
-        state = .preparing("正在准备通道…")
+        state = .preparing("正在建立安全会话…")
         lastError = nil
         routePath = nil
         routeProgress = 0
 
-        let tunnelState = await tunnel.ensureReady()
-        self.tunnelState = tunnelState
-        guard tunnelState.isReady else {
-            fail("回环通道未就绪：\(tunnelState.label)")
-            return
-        }
+        // v1.0.41：这里原来有一道「通道未就绪就中止」的闸门，靠宿主回环 VPN 判断。
+        // 那条方案整层是假的（隧道合成 SYN-ACK → 误判就绪，或直接误判未就绪），
+        // 现在插件直接连 127.0.0.1，没有可准备的通道，让 RSD 用真实错误说话。
+        self.tunnelState = await tunnel.ensureReady()
 
-        state = .preparing("正在建立安全会话…")
         do {
             TraceLog.step("会话：开始建立安全会话")
             let session = try await connectLink(pairing: pairing)
@@ -120,12 +117,8 @@ public final class LocationSession: ObservableObject {
         state = .preparing("正在准备路线…")
         lastError = nil
 
-        let tunnelState = await tunnel.ensureReady()
-        self.tunnelState = tunnelState
-        guard tunnelState.isReady else {
-            fail("回环通道未就绪：\(tunnelState.label)")
-            return
-        }
+        // v1.0.41：同上，不再做通道闸门。
+        self.tunnelState = await tunnel.ensureReady()
 
         do {
             let session = try await connectLink(pairing: pairing)
@@ -351,7 +344,7 @@ public final class LocationSession: ObservableObject {
                 do {
                     // 端口由 AutoDeviceLink 按实际链路决定（DVT→49152，其余→62078）
                     try link.connect(pairing: pairing.data,
-                                     host: TunnelController.loopbackHost,
+                                     host: TunnelController.selfHost,
                                      port: TunnelController.lockdownPort,
                                      hostname: hostname)
                     continuation.resume()

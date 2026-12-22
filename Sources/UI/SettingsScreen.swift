@@ -13,7 +13,6 @@ public struct SettingsScreen: View {
     @ObservedObject var vm: WrapPinViewModel
 
     @State private var geoapifyKey: String = ""
-    @State private var providerBundleID: String = ""
     @State private var hostName: String = ""
     @State private var linkKind: DeviceLinkKind = .rsd
     @State private var mapStyle: String = "standard"
@@ -56,16 +55,15 @@ public struct SettingsScreen: View {
 
             Section("设备链路") {
                 Picker("协议", selection: $linkKind) {
-                    ForEach(DeviceLinkKind.allCases) { kind in
+                    // v1.0.41：只留 iOS 17+ 的两条 —— lockdown / 自建协议要 10.7.0.1 的
+                    // 回环通道，那条方案已经整体移除，而且失败时会在 FFI 里 abort 宿主。
+                    ForEach([DeviceLinkKind.rsd, .dvt]) { kind in
                         Text(kind.title).tag(kind)
                     }
                 }
                 TextField("配对时显示的设备名", text: $hostName)
                     .textInputAutocapitalization(.never)
-                TextField("回环扩展 bundle id（留空自动推导）", text: $providerBundleID)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                Text("iOS 17 及以上走 RPPairing 隧道 + DVT 定位服务；iOS 16 及以下走 lockdown，需要先挂载开发者镜像。")
+                Text("插件与设备同机，直连 127.0.0.1 上设备广播的 RSD 端口，不需要 VPN 或回环通道。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -127,7 +125,6 @@ public struct SettingsScreen: View {
         .onChange(of: vm.scope) { _ in vm.persistPreferences() }
         .onChange(of: vm.keepAliveEnabled) { _ in vm.persistPreferences() }
         .onChange(of: geoapifyKey) { vm.setString($0, for: "wrappin.geoapify.key") }
-        .onChange(of: providerBundleID) { vm.setString($0, for: "wrappin.tunnel.providerBundleID") }
         .onChange(of: hostName) { vm.setString($0, for: "wrappin.host.name") }
         .onChange(of: linkKind) { vm.setString($0.rawValue, for: "wrappin.link.kind") }
         .onChange(of: mapStyle) { vm.setString($0, for: "wrappin.mapStyle") }
@@ -144,9 +141,9 @@ public struct SettingsScreen: View {
 
     private func load() {
         geoapifyKey = vm.string(for: "wrappin.geoapify.key")
-        providerBundleID = vm.string(for: "wrappin.tunnel.providerBundleID")
         hostName = vm.string(for: "wrappin.host.name")
-        linkKind = DeviceLinkKind(rawValue: vm.string(for: "wrappin.link.kind")) ?? .rsd
+        let stored = DeviceLinkKind(rawValue: vm.string(for: "wrappin.link.kind"))
+        linkKind = (stored == .dvt) ? .dvt : .rsd
         mapStyle = vm.string(for: "wrappin.mapStyle").isEmpty ? "standard" : vm.string(for: "wrappin.mapStyle")
     }
 }
