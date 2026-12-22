@@ -108,6 +108,11 @@ public final class AutoDeviceLink: DeviceLink {
     private static let remotePort: UInt16 = 49_152
     private static let lockdownPort: UInt16 = 62_078
 
+    /// 经典 lockdown 兜底开关，默认关（同 RSDTunnel.allowCoreDeviceProxy）。
+    static var allowLegacyLockdown: Bool {
+        UserDefaults.standard.bool(forKey: "wrappin.tunnel.allowCoreDeviceProxy")
+    }
+
     private let preferred: DeviceLinkKind
     private var active: DeviceLink?
     private var resolved: DeviceLinkKind
@@ -133,8 +138,17 @@ public final class AutoDeviceLink: DeviceLink {
 
         var order: [DeviceLinkKind] = [preferred]
         // 补上其余路径作为兜底
-        for candidate in [DeviceLinkKind.rsd, .dvt, .lockdownRaw, .lockdown] where !order.contains(candidate) {
+        for candidate in [DeviceLinkKind.rsd, .dvt] where !order.contains(candidate) {
             order.append(candidate)
+        }
+        // v1.0.37：经典 lockdown 的两条路默认不进兜底队列。
+        // 崩溃栈（20261222_112005）是 signal 6，落在 IDevice 内部的 abort ——
+        // lockdownd_connect / start_service 这一族同样有「失败即 abort」的毛病，
+        // 而 iOS 17 上它们本来也拿不到定位服务。真机上这两个分支一旦被走到就是闪退。
+        if Self.allowLegacyLockdown {
+            for candidate in [DeviceLinkKind.lockdownRaw, .lockdown] where !order.contains(candidate) {
+                order.append(candidate)
+            }
         }
 
         var failures: [String] = []
@@ -177,6 +191,9 @@ public final class AutoDeviceLink: DeviceLink {
         }
 
         resolved = preferred
+        if !Self.allowLegacyLockdown {
+            failures.append("经典 lockdown：已禁用（真机上失败即 abort 宿主进程，可在 设置 → 高级 打开）")
+        }
         throw IDeviceError(code: -1, subCode: 0,
                            message: "所有链路都连不上\n" + failures.joined(separator: "\n"))
     }

@@ -80,6 +80,12 @@ public final class WrapPinViewModel: ObservableObject {
     @Published public var loopbackChannel: LoopbackProbe?
     /// 「检测」按钮是否正在跑
     @Published public var isDetectingChannel = false
+    /// v1.0.37：连接过程的实时进度（轨迹的最后一步），显示在「建立中」下面。
+    /// 以前那段转圈是静止的，用户根本分不清是在干活还是已经卡死。
+    @Published public var progressText: String = ""
+    /// 体检是否在跑。连点「刷新」会起两路并发 FFI 调用 —— 真机日志里
+    /// 轨迹行两两成对就是这么来的，所以这里挡一道。
+    @Published public var isCheckingConnection = false
 
     private let pathMonitor = NWPathMonitor()
 
@@ -129,6 +135,15 @@ public final class WrapPinViewModel: ObservableObject {
                 self.isOnCellular = cellular
             }
         }
+        // v1.0.37：把轨迹的最后一步接到 progressText。
+        // 「建立中」下面会实时滚「RSD：10.7.0.1:52748 没有监听，跳过」这类行，
+        // 用户一眼就能看出是在干活、卡在哪、还是已经放弃了。
+        TraceLog.onStep = { [weak self] text in
+            Task { @MainActor in
+                self?.progressText = text
+            }
+        }
+
         pathMonitor.start(queue: DispatchQueue(label: "wrappin.network.path"))
     }
 
@@ -470,6 +485,14 @@ public final class WrapPinViewModel: ObservableObject {
 
     // MARK: 路线编排
 
+    /// 「重连」：清掉端口负面缓存再重新体检。
+    /// 设备重启 / 回环 VPN 重连后，RSD 端口会换一个，旧端口的失败记录不该继续挡路。
+    public func retryConnect() async {
+        RSDTunnel.clearDeadCache()
+        TraceLog.step("重连：已清空端口负面缓存，重新体检")
+        await runConnectionCheck()
+    }
+
     public func addSelectionToRoute() {
         guard let place = selectedPlace else { return }
         routePoints.append(RoutePoint(place: place))
@@ -600,8 +623,20 @@ public final class WrapPinViewModel: ObservableObject {
         }
     }
 
+    /// 连接体检。**边跑边出内容** —— 真机日志里出现过「诊断日志一直是（未生成）」，
+    /// 因为整段内容要等 RSD 探测（58 秒）跑完才赋值，中途闪退就什么都没留下。
+    /// v1.0.37 起每完成一段就 publish 一次，崩了也能看到已经查到的部分。
     public func runConnectionCheck() async {
+        guard !isCheckingConnection else {
+            TraceLog.step("体检：上一次还在跑，忽略这次重复请求")
+            return
+        }
+        isCheckingConnection = true
+        defer { isCheckingConnection = false; progressText = "" }
+
         var lines: [String] = []
+        func flush() { diagnostics = lines.joined(separator: "\n") }
+
         lines.append("IDevice.framework：\(IDeviceFFI.shared.isAvailable ? "已加载" : "不可用")")
         if IDeviceFFI.shared.isAvailable {
             lines.append(IDeviceFFI.shared.capabilityReport())
@@ -610,6 +645,8 @@ public final class WrapPinViewModel: ObservableObject {
             lines.append(IDeviceFFI.shared.failureDetail)
         }
         lines.append("配对记录：\(pairingRecord?.summary ?? "未导入")")
+        lines.append("崩溃防护：CoreDeviceProxy / 经典 lockdown 已禁用（真机上会 abort 宿主）")
+        flush()
 
         if let here = userLocation.coordinate {
             lines.append("当前位置（实时）：\(String(format: "%.5f, %.5f", here.latitude, here.longitude))")
@@ -618,7 +655,9 @@ public final class WrapPinViewModel: ObservableObject {
         } else {
             lines.append("当前位置：未定位")
         }
+        flush()
 
+        progressText = "正在探测回环通道…"
         let channelState = await tunnel.probe()
         if let channel = tunnel.channel {
             loopbackChannel = channel
@@ -628,9 +667,11 @@ public final class WrapPinViewModel: ObservableObject {
         } else {
             lines.append("通道：\(channelState.label)")
         }
+        flush()
 
         // iOS 17+ 关键一步：设备靠 mDNS 广播 remotepairing 端口，不走固定端口。
         // 这里把广播和真实建链结果都打出来，用户一键复制就能定位问题。
+        progressText = "正在浏览 remotepairing 广播…"
         let peers = await Task.detached(priority: .userInitiated) {
             RemotePairingBrowser.discover()
         }.value
@@ -643,8 +684,12 @@ public final class WrapPinViewModel: ObservableObject {
                 lines.append("  · \(peer.display)\(txt)")
             }
         }
+        flush()
 
         if let record = pairing.load() {
+            progressText = "正在建 RSD 隧道（最多 12 秒，端口预检后才会进 FFI）…"
+            lines.append("RSD：开始建隧道（预算 12 秒，端口先预检）")
+            flush()
             let hostname = preferences.string(forKey: "wrappin.host.name") ?? "Gnoix"
             let rsdLines = await Task.detached(priority: .userInitiated) {
                 let report = RSDProbe.run(pairing: record.data,
@@ -659,8 +704,10 @@ public final class WrapPinViewModel: ObservableObject {
         } else {
             lines.append("RSD：未导入配对文件，跳过")
         }
+        flush()
 
         // v1.0.24：这两次 TCP 探测也丢到后台，避免点「刷新」时界面僵住。
+        progressText = "正在探测 62078 / 49152…"
         let host = TunnelController.loopbackHost
         let remotePort = TunnelController.remotePairingPort
         let lockdownPort = TunnelController.lockdownPort
@@ -675,7 +722,7 @@ public final class WrapPinViewModel: ObservableObject {
         if let error = session.lastError { lines.append("最近错误：\(error)") }
         lines.append("上次连接步骤：\(TraceLog.lastLine ?? "无")")
 
-        diagnostics = lines.joined(separator: "\n")
+        flush()
     }
 
     // MARK: 设置持久化

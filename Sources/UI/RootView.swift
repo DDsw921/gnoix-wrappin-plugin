@@ -807,6 +807,7 @@ public struct RootView: View {
             isPaired: vm.pairingRecord != nil,
             state: vm.session.state,
             activePlaceName: vm.activePlaceName,
+            progressText: vm.progressText,
             isActiveTarget: vm.session.state.isActive && !vm.isSimulatingSelection,
             coordinateMode: vm.coordinateMode,
             routeError: vm.session.state.isActive ? nil : vm.session.lastError,
@@ -1132,6 +1133,22 @@ public struct RootView: View {
                             .buttonStyle(.borderless)
                             .padding(.top, 2)
                         }
+                        // v1.0.37：端口换新后旧端口的失败记录不该继续挡路 ——
+                        // 清负面缓存 + 重扫广播 + 重新体检。
+                        HStack(spacing: 14) {
+                            Button(vm.isCheckingConnection ? "体检中…" : "重连") {
+                                Task { await vm.retryConnect() }
+                            }
+                            .disabled(vm.isCheckingConnection)
+                            if !vm.progressText.isEmpty {
+                                Text(vm.progressText)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .buttonStyle(.borderless)
                     }
                     LabeledContent("网络环境", value: vm.isOnCellular ? "蜂窝网络" : "Wi-Fi 局域网")
                     if let utun = vm.loopbackChannel?.utunAddress {
@@ -1203,6 +1220,7 @@ public struct RootView: View {
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
+                    .disabled(vm.isCheckingConnection)
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button { exportDiagnosticReport() } label: {

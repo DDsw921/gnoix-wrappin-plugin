@@ -75,6 +75,73 @@ public final class RSDTunnel {
     /// 自动发现端口并建隧道。失败时返回 nil，原因写在 `lastFailure`。
     public static var lastFailure: String = ""
 
+    // MARK: 连接控制（v1.0.37）
+
+    /// 一次建链的硬预算。真机日志（20261222_112005）里这条路跑了 58 秒还没结束，
+    /// 用户看到的就是「一直卡着建立」。现在超过 12 秒就带着已有线索收工。
+    private static let budget: TimeInterval = 12
+
+    /// 单飞：同一时刻只允许一条连接在跑。
+    /// 真机日志里出现过两路并发（诊断刷新 + 点「开始模拟」同时进来），
+    /// 轨迹行两两成对、时间戳几乎相同。FFI 不是线程安全的，
+    /// 并发还可能直接把宿主 abort 掉。
+    private static let gate = NSLock()
+    private static var isOpening = false
+
+    private static func beginOpening() -> Bool {
+        gate.lock()
+        defer { gate.unlock() }
+        if isOpening { return false }
+        isOpening = true
+        return true
+    }
+
+    private static func endOpening() {
+        gate.lock()
+        isOpening = false
+        gate.unlock()
+    }
+
+    /// 已经证实「连上去立刻被 RST」的端口，5 分钟内不再重复试。
+    /// 真机日志里的 52748 / 61847 / 49152 就是这种：mDNS 广播还在，监听早就没了。
+    private static let deadLock = NSLock()
+    private static var deadSince: [String: Date] = [:]
+    private static let deadTTL: TimeInterval = 300
+
+    private static func recentlyDead(_ key: String) -> Bool {
+        deadLock.lock()
+        defer { deadLock.unlock() }
+        guard let stamp = deadSince[key] else { return false }
+        if Date().timeIntervalSince(stamp) > deadTTL {
+            deadSince.removeValue(forKey: key)
+            return false
+        }
+        return true
+    }
+
+    private static func markDead(_ key: String) {
+        deadLock.lock()
+        deadSince[key] = Date()
+        deadLock.unlock()
+    }
+
+    /// 用户点「重连」时清掉负面缓存，给新广播一个机会。
+    public static func clearDeadCache() {
+        deadLock.lock()
+        deadSince.removeAll()
+        deadLock.unlock()
+    }
+
+    /// CoreDeviceProxy 兜底开关，默认关。
+    ///
+    /// 为什么默认关：崩溃栈（20261222_112005 的 CrashGuard 记录，signal 6 = abort）是
+    ///   WrapPinLocation CoreDeviceTunnel.open → IDevice heartbeat_connect → abort
+    /// 这个 abort 发生在 FFI 内部，Swift 的 do/catch 接不住，宿主进程直接没了。
+    /// 也就是说「兜底」这条路一旦被走到，用户看到的就是闪退 —— 宁可明确报错。
+    static var allowCoreDeviceProxy: Bool {
+        UserDefaults.standard.bool(forKey: "wrappin.tunnel.allowCoreDeviceProxy")
+    }
+
     public static func open(pairing: Data, hostname: String) -> RSDTunnel? {
         TraceLog.step("RSD：搜索设备 remotepairing 端口")
         let peers = RemotePairingBrowser.discover()
@@ -83,50 +150,70 @@ public final class RSDTunnel {
 
     /// 复用已经搜到的广播，避免重复 mDNS（诊断路径会先列广播再建隧道）。
     ///
-    /// 顺序：**先 mDNS + RPPairing**，全失败再退 CoreDeviceProxy。
+    /// 顺序：**先 mDNS + RPPairing，最多 3 轮重扫**；CoreDeviceProxy 默认不走。
     /// 为什么 RPPairing 优先：我们手里是 RPPairing 配对文件，只有
     /// `tunnel_create_rppairing` 认它；CoreDeviceProxy 走的是经典 lockdownd 会话，
     /// 而经典会话要的是经典配对记录（HostID/RootCertificate 那套），我们并没有。
     public static func open(pairing: Data, hostname: String, peers: [RPPeer]) -> RSDTunnel? {
         lastFailure = ""
+
+        guard beginOpening() else {
+            lastFailure = "上一次连接还在进行中，已忽略这次重复请求"
+            TraceLog.step("RSD：已有连接在进行中，忽略重复请求")
+            return nil
+        }
+        defer { endOpening() }
+
         guard let symbols = try? IDeviceFFI.shared.sharedSymbols() else {
             lastFailure = "IDevice.framework 符号不可用"
             return nil
         }
 
+        let deadline = Date().addingTimeInterval(budget)
         var failures: [String] = []
+        var current = peers
 
-        // —— 路线 A：mDNS + RPPairing ——
-        var rpFailure = ""
-        if let made = rppairing(pairing: pairing, hostname: hostname,
-                                peers: peers, symbols: symbols, failure: &rpFailure) {
-            return made
-        }
-
-        // v1.0.34：候选全连不上时，先别急着退 CoreDeviceProxy —— 先作废 Bonjour 缓存
-        // 重新浏览一轮。真机日志（20261222_100712）里第一次点「开始模拟」就是这么失败的：
-        // 缓存里还留着上一轮 remotepairingd 的旧端口 → 每个候选都连不上 →
-        // 退 CoreDeviceProxy → heartbeat_connect 挂死 → 8 秒超时；
-        // 用户再点一次（缓存已过期，重新浏览拿到 52748）0.25 秒就连上了。
-        // 代价：真失败时多花约 3 秒；换来的是「第一次点就能连上」。
-        var retryFailure = ""
-        let fresh = RemotePairingBrowser.discover(forceRefresh: true)
-        if !fresh.isEmpty {
-            TraceLog.step("RSD：缓存候选全部失败，已重新浏览（\(fresh.count) 个广播），再试一轮路线 A")
+        // —— 路线 A：mDNS + RPPairing，最多 3 轮 ——
+        // v1.0.37：以前是「失败一次 → 重新浏览一次 → 再失败就退 CoreDeviceProxy」。
+        // 问题在于最后那步会 abort 宿主，而重扫这一轮其实常常能等到新鲜广播。
+        // 现在把重扫做成最多 3 轮，配上端口预检（见 rppairing），单轮只要几百毫秒，
+        // 三轮加起来也远小于原来的 58 秒。
+        for round in 1...3 {
+            if Date() > deadline {
+                failures.append("路线 A：超过 \(Int(budget)) 秒预算，停止重试")
+                TraceLog.step("RSD：超过时间预算，停止重试路线 A")
+                break
+            }
+            if round > 1 {
+                // 给 mDNS 一点时间把旧记录换掉（Bonjour 缓存 TTL 是 25 秒，
+                // 但设备重新注册通常几百毫秒就能看到）
+                Thread.sleep(forTimeInterval: 0.8)
+                current = RemotePairingBrowser.discover(forceRefresh: true)
+                TraceLog.step("RSD：第 \(round) 轮，重新浏览（\(current.count) 个广播）")
+            }
+            var rpFailure = ""
             if let made = rppairing(pairing: pairing, hostname: hostname,
-                                    peers: fresh, symbols: symbols, failure: &retryFailure) {
+                                    peers: current, symbols: symbols,
+                                    deadline: deadline, failure: &rpFailure) {
                 return made
+            }
+            if !rpFailure.isEmpty {
+                failures.append(round == 1 ? rpFailure : "第 \(round) 轮：\n\(rpFailure)")
             }
         }
 
-        if !rpFailure.isEmpty { failures.append(rpFailure) }
-        if !retryFailure.isEmpty { failures.append("重新浏览后仍失败：\n" + retryFailure) }
+        // —— 路线 B：CoreDeviceProxy（默认关闭，见 allowCoreDeviceProxy 注释）——
+        guard allowCoreDeviceProxy else {
+            TraceLog.step("RSD：跳过 CoreDeviceProxy（默认禁用，避免宿主 abort）")
+            failures.append("CoreDeviceProxy：已禁用。上次崩溃栈显示 heartbeat_connect 在 IDevice 内 abort(signal 6)，"
+                            + "会把宿主进程直接带走，所以这条路默认不走。")
+            lastFailure = failures.joined(separator: "\n\n")
+            return nil
+        }
 
-        // —— 路线 B：CoreDeviceProxy（兜底，8 秒硬预算）——
         // v1.0.30：进来之前先花 1 秒探一下回环的 62078 通不通。
         // 不通就别进 —— `heartbeat_connect` 会在这条死 provider 上阻塞几十秒，
         // 而它返回时这次尝试早被放弃，v1.0.29 的闪退正是这么来的。
-        // 顺便也省掉「等 8 秒才报错」的难受体验。
         let probe = LinkProbe.canConnect(host: TunnelController.loopbackHost,
                                          port: TunnelController.lockdownPort,
                                          timeout: 1.0)
@@ -158,6 +245,7 @@ public final class RSDTunnel {
                                   hostname: String,
                                   peers: [RPPeer],
                                   symbols: IDeviceSymbols,
+                                  deadline: Date,
                                   failure: inout String) -> RSDTunnel? {
         let ffi = IDeviceFFI.shared
         guard let tunnel = symbols.tunnelCreateRPPairing else {
@@ -172,6 +260,7 @@ public final class RSDTunnel {
         // 广播里的地址可能是别的设备，先把「本机自己的 IP」挑出来优先试：
         // 设备自己就是本机，只有连自己才能改自己的位置。
         let mine = LocalAddresses.ipv4()
+        var seen = Set<String>()
         var attempts: [(host: String, port: UInt16, label: String)] = []
         let ordered = peers.sorted { lhs, rhs in
             let l = mine.contains(lhs.host) || lhs.host == "127.0.0.1"
@@ -182,11 +271,27 @@ public final class RSDTunnel {
             let isSelf = mine.contains(peer.host) || peer.host == "127.0.0.1"
             // v1.0.14：真机实测 127.0.0.1:<port> 会 ConnectionReset(54)，
             // 而 10.7.0.1:<port>（宿主回环通道反射）一次就通。先试回环通道。
-            attempts.append((TunnelController.loopbackHost, peer.port, "回环通道 · \(peer.name)"))
-            attempts.append(("127.0.0.1", peer.port, isSelf ? "本机回环 · \(peer.name)" : "本机回环（未确认归属）· \(peer.name)"))
+            // v1.0.37：同一个 host:port 只试一次 —— 三个广播里常有两三个
+            // 解析到同一个端口，重复试纯属浪费时间。
+            let candidates: [(String, String)] = [
+                (TunnelController.loopbackHost, "回环通道"),
+                ("127.0.0.1", isSelf ? "本机回环" : "本机回环（未确认归属）")
+            ]
+            for (host, tag) in candidates {
+                let key = "\(host):\(peer.port)"
+                guard !seen.contains(key) else { continue }
+                seen.insert(key)
+                attempts.append((host, peer.port, "\(tag) · \(peer.name)"))
+            }
             // sharedSockaddr 只填 IPv4，IPv6 链路本地塞进去会变成 0.0.0.0
-            if !peer.host.isEmpty, peer.host.contains("."), peer.host != "127.0.0.1", peer.host != TunnelController.loopbackHost {
-                attempts.append((peer.host, peer.port, (isSelf ? "本机地址" : "广播地址") + " · \(peer.name)"))
+            if !peer.host.isEmpty, peer.host.contains("."),
+               peer.host != "127.0.0.1", peer.host != TunnelController.loopbackHost {
+                let key = "\(peer.host):\(peer.port)"
+                if !seen.contains(key) {
+                    seen.insert(key)
+                    attempts.append((peer.host, peer.port,
+                                     (isSelf ? "本机地址" : "广播地址") + " · \(peer.name)"))
+                }
             }
         }
 
@@ -201,8 +306,34 @@ public final class RSDTunnel {
         var notes: [String] = []
         notes.append("mDNS：\(peers.count) 个广播（\(peers.map { $0.display }.joined(separator: "；"))）")
 
+        var skippedDead = 0
         for attempt in attempts {
-            TraceLog.step("RSD：试 \(attempt.host):\(attempt.port)（\(attempt.label)）")
+            if Date() > deadline {
+                notes.append("超过时间预算，剩余候选未试")
+                TraceLog.step("RSD：超过时间预算，剩余 \(attempts.count) 个候选未试")
+                break
+            }
+            let key = "\(attempt.host):\(attempt.port)"
+
+            if recentlyDead(key) {
+                skippedDead += 1
+                notes.append("\(key)：刚确认没有监听，跳过")
+                continue
+            }
+
+            // v1.0.37：进 FFI 之前先用 0.5 秒非阻塞 connect 探一次。
+            // 真机日志（20261222_112005）里每个死端口要耗 4~6 秒 —— FFI 内部自己超时，
+            // 9 个候选加起来 58 秒，这就是「一直卡着建立」的真正原因。
+            // 端口有监听才值得把 FFI 叫起来；没监听的话 connect 立刻 RST，几十毫秒就过。
+            let reach = LinkProbe.canConnect(host: attempt.host, port: attempt.port, timeout: 0.5)
+            if !reach.ok {
+                markDead(key)
+                TraceLog.step("RSD：\(key) 没有监听，跳过（\(reach.reason)）")
+                notes.append("\(key)：\(reach.reason)")
+                continue
+            }
+
+            TraceLog.step("RSD：\(key) 可连，交给 FFI 建隧道（\(attempt.label)）")
             var adapter: UnsafeMutableRawPointer?
             var handshake: UnsafeMutableRawPointer?
             let error = ffi.sharedSockaddr(host: attempt.host, port: attempt.port) { sock, len in
@@ -212,10 +343,12 @@ public final class RSDTunnel {
                 let detail = ffi.sharedDescribe(error) ?? "未知错误"
                 notes.append("隧道 \(attempt.host):\(attempt.port) 失败：\(detail)")
                 TraceLog.step("RSD：\(attempt.host):\(attempt.port) 失败 \(detail)")
+                markDead(key)
                 continue
             }
             guard let adapter, let handshake else {
                 notes.append("隧道 \(attempt.host):\(attempt.port) 未返回句柄")
+                markDead(key)
                 continue
             }
             TraceLog.step("RSD：隧道已建立（\(attempt.label)）")
@@ -228,6 +361,10 @@ public final class RSDTunnel {
             return made
         }
 
+        if skippedDead == attempts.count {
+            notes.append("所有候选端口都是「广播还在、监听已经没了」—— "
+                         + "在 Gnoix 里把「回环 VPN」关掉再打开，或锁屏再解锁，让设备重新广播后再点重连。")
+        }
         failure = notes.joined(separator: "\n")
         return nil
     }

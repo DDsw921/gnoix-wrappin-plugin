@@ -113,9 +113,16 @@ public enum LoopbackChannel {
     // MARK: 网卡
 
     /// 当前活跃的 utun IPv4 网卡。纯内存 `getifaddrs`，微秒级，无权限要求。
+    ///
+    /// v1.0.37：优先挑 `10.7.*` 那张。宿主回环隧道固定是 10.7.0.2，
+    /// 但机器上同时挂着别的 VPN（小火箭 / WireGuard）时 `getifaddrs` 顺序不保证，
+    /// 取第一个会把它误判成「软路由回流」—— 真机日志里就出现过这种错标。
     public static func utunIPv4() -> (name: String, address: String)? {
-        guard let first = ipv4Entries(prefix: "utun").first else { return nil }
-        return first
+        let entries = ipv4Entries(prefix: "utun")
+        if let loopback = entries.first(where: { $0.address.hasPrefix("10.7.") }) {
+            return loopback
+        }
+        return entries.first
     }
 
     /// 本机 Wi-Fi / 以太网 IPv4 地址（排除 utun、回环、链路本地）。

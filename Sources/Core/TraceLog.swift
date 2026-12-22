@@ -21,6 +21,13 @@ public enum TraceLog {
     private static let limit = 400
     private static let lock = NSLock()
 
+    /// v1.0.37：每记一步就回调一次，UI 把最后一步显示在按钮下面。
+    /// 以前「建立中」是个静止的转圈 —— 用户看不出到底在试哪个端口、
+    /// 已经试了几个、是不是已经卡死了。有了这个钩子，转圈下面会滚
+    /// 「RSD：端口无监听，跳过 10.7.0.1:52748」这类实时进度。
+    /// 回调在主线程，且在本函数返回之后才触发（避免重入锁）。
+    public static var onStep: ((String) -> Void)?
+
     private static let formatter: DateFormatter = {
         let df = DateFormatter()
         df.dateFormat = "HH:mm:ss.SSS"
@@ -29,8 +36,8 @@ public enum TraceLog {
 
     /// 记一步。会立刻 synchronize，保证崩溃也不丢。
     public static func step(_ text: String) {
+        var hook: ((String) -> Void)?
         lock.lock()
-        defer { lock.unlock() }
         var lines = UserDefaults.standard.stringArray(forKey: key) ?? []
         let stamp = formatter.string(from: Date())
         lines.append("\(stamp)  \(text)")
@@ -39,6 +46,12 @@ public enum TraceLog {
         }
         UserDefaults.standard.set(lines, forKey: key)
         UserDefaults.standard.synchronize()
+        hook = onStep
+        lock.unlock()
+
+        if let hook {
+            DispatchQueue.main.async { hook(text) }
+        }
     }
 
     public static var text: String {
