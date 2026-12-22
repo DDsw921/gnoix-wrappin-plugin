@@ -104,7 +104,7 @@ public struct PairingSheet: View {
                 }
 
                 Section("连接前提") {
-                    Text("插件与设备在同一台机器上，直接连 127.0.0.1 上设备广播的 RSD 端口，不需要任何 VPN 或回环通道。")
+                    Text("插件与设备在同一台机器上。连设备广播的 RSD 端口时，优先走宿主回环 VPN（10.7.0.1），没开时退回本机回环 127.0.0.1 —— 这台 iPhone 上只有回环 VPN 那条能真正建起隧道。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

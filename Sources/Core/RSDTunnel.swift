@@ -4,7 +4,7 @@
 //
 //  走 RSD 的定位模拟链路（iOS 17+ 唯一可行的路）。
 //
-//  完整链路（v1.0.41 起只有这一条）：
+//  完整链路（v1.0.41 起只剩这一条；v1.0.43 把回环 VPN 的 10.7.0.1 恢复成优先候选）：
 //
 //    mDNS + RPPairing
 //      Bonjour 找 _remotepairing._tcp      → 拿到动态端口
@@ -68,6 +68,15 @@ public final class RSDTunnel {
 
     // MARK: 连接控制（v1.0.37）
 
+    /// 宿主回环 VPN（LocalDevVPN / utun）的网关地址。
+    ///
+    /// 真机日志 20261222_141257：只有 `10.7.0.1:<广播端口>` 建起过 RSD 隧道
+    /// （85 个服务 + DTX 六步握手 + LocationSimulation 通道就绪 + 坐标写入成功）；
+    /// 同一台机器上 `127.0.0.1:<端口>` 与设备自己的局域网地址都是「TCP 接受后立刻 RST」。
+    /// 和 TunnelController.loopbackGateway 是同一个值（那边是 MainActor 类，
+    /// 这里从建链线程读，所以单独放一份字面量）。
+    private static let vpnGatewayHost = "10.7.0.1"
+
     /// 一次建链的硬预算。真机日志（20261222_112005）里这条路跑了 58 秒还没结束，
     /// 用户看到的就是「一直卡着建立」。现在超过预算就带着已有线索收工。
     /// v1.0.38：12 → 16。真机上撞到没监听的端口时，FFI 要 11 秒才回 RST，
@@ -93,8 +102,9 @@ public final class RSDTunnel {
 
     /// 单次连接里最多叫几次 FFI。
     /// 真机上 `tunnel_create_rppairing` 撞到「假接受」的端口要 11 秒才 RST，
-    /// 9 个候选就是 99 秒 —— 上限压到 2 次，配合 16 秒预算才可控。
-    private static let maxFFIAttempts = 2
+    /// 9 个候选就是 99 秒 —— 上限压到 3 次（回环 VPN / 127.0.0.1 / 局域网地址各一次），
+    /// 配合 16 秒预算才可控。
+    private static let maxFFIAttempts = 3
     private static var ffiAttempts = 0
 
     /// 已经证实「连上去立刻被 RST」的端口，短时间内不再重复试。
@@ -217,9 +227,21 @@ public final class RSDTunnel {
             let r = mine.contains(rhs.host) || rhs.host == "127.0.0.1"
             return l && !r
         }
+
+        // v1.0.43：宿主回环 VPN 网关排第一。
+        // 真机日志 20261222_141257 里，只有 10.7.0.1:<广播端口> 建起过隧道（85 个服务 + DTX 全通）；
+        // 127.0.0.1 和设备自己的局域网地址都是「TCP 接受后立刻 RST」——
+        // iOS 的 remotepairingd 不接受本机自连。宿主没开 VPN 时这里不可达，预检会把它筛掉。
         for peer in ordered where peer.port != 0 {
-            // v1.0.41：只连本机。插件跑在 iPhone 上，设备就是本机，
-            // 127.0.0.1:<广播端口> 就是最短路径 —— 不再绕 10.7.0.1 的回环 VPN。
+            let key = "\(vpnGatewayHost):\(peer.port)"
+            if !seen.contains(key) {
+                seen.insert(key)
+                attempts.append((vpnGatewayHost, peer.port, "回环 VPN · \(peer.name)"))
+            }
+        }
+
+        // 直连本机回环 + 设备自己的局域网地址，作为 VPN 没开时的兜底。
+        for peer in ordered where peer.port != 0 {
             // 同一个 host:port 只试一次：三个广播里常有两三个解析到同一个端口。
             let key = "127.0.0.1:\(peer.port)"
             if !seen.contains(key) {
@@ -262,11 +284,10 @@ public final class RSDTunnel {
                 continue
             }
 
-            // 进 FFI 之前先用 0.5 秒非阻塞 connect 探一次。
-            // v1.0.41：候选全是 127.0.0.1（或本机局域网地址），真实回环的拒绝是**立即**返回的，
-            // 所以这个预检现在是真有效的过滤 —— 没监听就一条 FFI 都不调，
-            // 也就不会再出现「预检说可连、FFI 卡 11 秒」的假接受。
-            let reach = LinkProbe.canConnect(host: attempt.host, port: attempt.port, timeout: 0.5)
+            // 进 FFI 之前先非阻塞 connect 探一次，把没监听的候选筛掉。
+            // 回环 VPN 那条走 TUN，握手要慢一点，给 1.2 秒；回环/局域网地址的拒绝是立即返回的。
+            let probeTimeout: TimeInterval = (attempt.host == vpnGatewayHost) ? 1.2 : 0.6
+            let reach = LinkProbe.canConnect(host: attempt.host, port: attempt.port, timeout: probeTimeout)
             if !reach.ok {
                 markDead(key)
                 TraceLog.step("RSD：\(key) 没有监听，跳过（\(reach.reason)）")
@@ -290,6 +311,10 @@ public final class RSDTunnel {
             if let error {
                 let detail = ffi.sharedDescribe(error) ?? "未知错误"
                 notes.append("隧道 \(attempt.host):\(attempt.port) 失败：\(detail)")
+                if detail.contains("ConnectionReset"), attempt.host != vpnGatewayHost {
+                    notes.append("  ↑ TCP 连上了又被对端重置：iOS 不接受从本机回环 / 本机局域网地址"
+                                 + "自连 remotepairingd，这条候选在这台设备上注定失败。")
+                }
                 TraceLog.step("RSD：\(attempt.host):\(attempt.port) 失败 \(detail)")
                 markDead(key)
                 continue
@@ -309,14 +334,14 @@ public final class RSDTunnel {
             return made
         }
 
-        // 走到这里说明所有广播端口都没能建成隧道。
-        // 真机日志（20261222_115637 / 123755）里 127.0.0.1 上是**立即** ECONNREFUSED ——
-        // 那是真话：设备侧的 remotepairingd 没在这个端口上监听（常见于重启前的旧广播、
-        // 或系统把监听器收回去了）。这个状态插件改不了，只能等设备重新广播。
+        // 走到这里说明所有候选都没能建成隧道。
+        // 真机日志（20261222_141257）证明：只有经过宿主回环 VPN 的 10.7.0.1:<端口> 能通，
+        // 直连 127.0.0.1 / 设备局域网地址都是「TCP 接受后立刻 RST」—— 这条路插件自己改不了。
         let portsText = Set(attempts.map { $0.port }).sorted().map(String.init).joined(separator: " / ")
-        notes.append("本机 127.0.0.1 上的 RSD 端口（\(portsText)）全部拒绝连接。"
-                     + "这说明设备侧的 remotepairing 监听器已经失效 —— "
-                     + "重启 iPhone 后再点「重连」，或先把配对文件重新导入一次。")
+        notes.append("三个地址都试过了：回环 VPN \(vpnGatewayHost)、本机回环 127.0.0.1、设备局域网地址（端口 \(portsText)）。"
+                     + "这台 iPhone 上只有经过宿主回环 VPN 的那条能真正建起 RSD 隧道 —— "
+                     + "请在宿主里把回环 VPN 打开后点「重连」；"
+                     + "如果本来就开着，重启 iPhone 让 remotepairingd 重新广播一次。")
         failure = notes.joined(separator: "\n")
         return nil
     }

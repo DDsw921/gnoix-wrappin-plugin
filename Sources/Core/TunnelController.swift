@@ -2,17 +2,20 @@
 //  TunnelController.swift
 //  WrapPinLocation
 //
-//  v1.0.41：整条「宿主回环 VPN」方案删掉。
+//  v1.0.43：把「宿主回环 VPN 的 10.7.0.1」重新放回候选列表（只当地址用）。
 //
-//  为什么删（真机日志 20261222_115637 / 123755 两次实测）：
-//    · 10.7.0.1:62078 显示「可连」，同一份日志里 127.0.0.1:62078 却是拒绝连接 ——
-//      那个 SYN-ACK 是 TUN 合成的假接受，真拨号才回 RST，所以「通道已打通」是假的；
-//    · 设备广播的 RSD 端口（52748 / 61847 / 49152）在 10.7.0.1 上全是死端口；
-//    · 插件是动态库，带不了 Packet Tunnel 扩展，拉起宿主的 .appex 也拿不到 10.7.x 网卡。
-//  也就是说：这条路上每一层都在骗我们，用户看到的就是「一直卡着建立」。
+//  为什么回滚上一版的判断（同一份真机日志 20261222_141257 里的历史段落）：
+//    · 12:05:53 / 12:06:35 / 12:37:37 三次，走 10.7.0.1:52748 建隧道**成功**：
+//      服务 85 个 → DTX 六步握手完成 → LocationSimulation 通道就绪 → 坐标写入成功；
+//    · 同一天 14:10 / 14:12（v1.0.42 已经把这条路删掉）连 127.0.0.1:52748 与
+//      192.168.80.128:52748 都是「TCP 接受后立刻 RST」。
+//  结论：iOS 的 remotepairingd 不接受「本机回环自连」，只有经过 TUN 的那条才通。
+//  所以 v1.0.42「整层是假的」这个判断是错的 —— 真正假的只有 62078 那个端口的
+//  SYN-ACK，RSD 端口是好的。
 //
-//  现在的做法：插件和 iPhone 本来就是同一台机器，直接连 127.0.0.1:<mDNS 广播端口>。
-//  这里只保留「本机端口探测」这一件小事，不再碰 NETunnelProviderManager / utun。
+//  但「拉起宿主扩展 / 管 VPN / 检测虚拟网卡」这套东西仍然是无效的（插件是动态库，
+//  带不了 Packet Tunnel 扩展），那部分不再恢复；这里只保留一个地址常量。
+//  地址顺序：10.7.0.1（宿主开了回环 VPN 才有）→ 127.0.0.1 → 设备自己的局域网地址。
 //
 
 import Foundation
@@ -48,8 +51,15 @@ public final class TunnelController {
     public static let remotePairingPort: UInt16 = 49_152
     public static let lockdownPort: UInt16 = 62_078
 
-    /// 自连地址：设备就是本机，不需要任何 VPN 就能连回自己。
+    /// 自连地址：设备就是本机，直连 127.0.0.1 是理论最短路径。
     public static let selfHost = "127.0.0.1"
+
+    /// 宿主回环 VPN（LocalDevVPN / utun）的网关地址。
+    ///
+    /// 真机上 iOS 的 remotepairingd **不接受**从 127.0.0.1 自连（TCP 接受后立刻 RST），
+    /// 只有这条 TUN 上的地址能真正建起 RSD 隧道。宿主没开 VPN 时这里不可达，
+    /// 预检会超时并自动跳到后面的候选 —— 所以它只是一个「先试试」的地址，不是闸门。
+    public static let loopbackGateway = "10.7.0.1"
 
     private let preferences: GnoixPreferencesProviding
     private let logger: GnoixLogging
@@ -71,15 +81,22 @@ public final class TunnelController {
     /// 结果「隧道合成 SYN-ACK → 误判就绪 → 建链失败」和「真的没监听 → 直接中止」
     /// 两种误判同时存在，反而把真实原因藏起来了。
     public func probe() async -> TunnelState {
-        let reach = await Task.detached(priority: .userInitiated) { () -> (Bool, String) in
-            let result = LinkProbe.canConnect(host: "127.0.0.1", port: 49_152, timeout: 0.4)
-            return (result.ok, result.reason)
+        let result = await Task.detached(priority: .userInitiated) { () -> (Bool, Bool, String) in
+            // 先看宿主回环 VPN 在不在（RSD 走这条路才通），再看纯回环。
+            let gateway = LinkProbe.canConnect(host: TunnelController.loopbackGateway,
+                                               port: 49_152, timeout: 0.6)
+            let loop = LinkProbe.canConnect(host: "127.0.0.1", port: 49_152, timeout: 0.4)
+            return (gateway.ok, loop.ok, "\(gateway.reason) | \(loop.reason)")
         }.value
 
-        state = reach.0
-            ? .connected("直连本机 127.0.0.1:49152 可连")
-            : .disconnected
-        logger.log("[WrapPin] 本机探测：\(reach.1)", level: .info, tag: "tunnel")
+        if result.0 {
+            state = .connected("宿主回环 VPN 可连（\(TunnelController.loopbackGateway)）")
+        } else if result.1 {
+            state = .connected("直连本机 127.0.0.1:49152 可连")
+        } else {
+            state = .disconnected
+        }
+        logger.log("[WrapPin] 本机探测：\(result.2)", level: .info, tag: "tunnel")
         return state
     }
 

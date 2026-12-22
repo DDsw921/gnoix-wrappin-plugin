@@ -63,7 +63,7 @@ public struct SettingsScreen: View {
                 }
                 TextField("配对时显示的设备名", text: $hostName)
                     .textInputAutocapitalization(.never)
-                Text("插件与设备同机，直连 127.0.0.1 上设备广播的 RSD 端口，不需要 VPN 或回环通道。")
+                Text("插件与设备同机。设备广播的 RSD 端口按顺序试：宿主回环 VPN \(TunnelController.loopbackGateway) → 本机回环 127.0.0.1 → 设备局域网地址。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }

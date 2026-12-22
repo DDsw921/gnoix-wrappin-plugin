@@ -32,9 +32,6 @@ struct LocationSelectionCard: View {
     let state: SessionState
     /// 当前正在模拟的地点名（用于「当前使用 X。更新后将移动到 Y。」）
     let activePlaceName: String?
-    /// v1.0.37：连接过程的实时进度（轨迹最后一步）。
-    /// 真机日志里「一直卡着建立」时界面完全静止，用户分不清是在干活还是死了。
-    let progressText: String
     /// 选中的这个点是不是「正在模拟的那个点」
     let isActiveTarget: Bool
     let coordinateMode: CoordinateMode
@@ -229,10 +226,14 @@ struct LocationSelectionCard: View {
             .pickerStyle(.segmented)
             .disabled(isWorking)
 
+            // v1.0.43：这段说明改成和上游 WrapPin 一字不差的两句（英文原文是
+            // "For mainland China, try GCJ-02 first. If the position is off, switch to WGS84."
+            // 与 "Outside mainland China, try WGS84 first. If the position is off, switch to GCJ-02."）。
+            // 上游是按定位所在地推荐一个基准，这里按当前选中的基准给出对应的建议。
             Text(
                 coordinateMode == .gcj02
-                    ? "国内地图选点用 GCJ-02：写入设备前反算成 WGS84。切换只改显示基准，模拟位置不会偏。"
-                    : "WGS84 原样：坐标按 WGS84 直接写入设备。切换只改显示基准，模拟位置不会偏。"
+                    ? "中国大陆境内优先用 GCJ-02；位置有偏差就换成 WGS84。"
+                    : "中国大陆境外优先用 WGS84；位置有偏差就换成 GCJ-02。"
             )
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -449,8 +450,10 @@ struct LocationSelectionCard: View {
                 ? "准备就绪后点开始；停止会恢复这台 iPhone 的真实位置。"
                 : "先导入配对文件，才能控制这台 iPhone 的位置。"
         case .preparing(let step):
-            // v1.0.37：接上实时进度，转圈下面能看到「正在试哪个端口 / 跳过了哪个」。
-            return progressText.isEmpty ? step : "\(step)\n\(progressText)"
+            // v1.0.43：这里原来会拼上实时进度（「正在试哪个端口 / 跳过了哪个」），
+            // 真机上那段字一直在跳，把「正在建立安全会话」下面撑成一堆日志。
+            // 现在卡片只说当前阶段一句话，细节全部留给「连接状态 → 诊断日志」。
+            return step
         case .fixed, .route, .paused:
             if !isActiveTarget, let location {
                 return "当前使用 \(current)。更新后将移动到 \(location.displayTitle)。"

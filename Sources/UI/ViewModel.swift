@@ -599,8 +599,8 @@ public final class WrapPinViewModel: ObservableObject {
 
         progressText = "正在探测本机端口…"
         let selfState = await tunnel.probe()
-        lines.append("直连：\(TunnelController.selfHost)（插件与设备同机，不走任何 VPN）")
-        lines.append("  · 49152：\(selfState.isReady ? "可连" : "未监听（正常，没连开发者服务时就是拒绝）")")
+        lines.append("地址顺序：回环 VPN \(TunnelController.loopbackGateway)（优先）→ 本机回环 127.0.0.1 → 设备局域网地址")
+        lines.append("  · 探测结果：\(selfState.label)")
         flush()
 
         // iOS 17+ 关键一步：设备靠 mDNS 广播 remotepairing 端口，不走固定端口。

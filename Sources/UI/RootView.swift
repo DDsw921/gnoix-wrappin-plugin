@@ -842,7 +842,6 @@ public struct RootView: View {
             isPaired: vm.pairingRecord != nil,
             state: vm.session.state,
             activePlaceName: vm.activePlaceName,
-            progressText: vm.progressText,
             isActiveTarget: vm.session.state.isActive && !vm.isSimulatingSelection,
             coordinateMode: vm.coordinateMode,
             // v1.0.41：这里以前塞的是 session.lastError —— 于是顶部提示条刚说完的
@@ -1040,14 +1039,14 @@ public struct RootView: View {
                         }
                         .font(.system(size: 12, weight: .medium))
                         .buttonStyle(.borderless)
-                        Text("插件与设备是同一台机器，直接连 127.0.0.1 上设备广播的 RSD 端口，不经过任何 VPN。")
+                        Text("插件与设备是同一台机器。连设备广播的 RSD 端口时按顺序试：宿主回环 VPN（10.7.0.1）→ 本机回环 127.0.0.1 → 设备局域网地址。")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     LabeledContent("网络环境", value: vm.isOnCellular ? "蜂窝网络" : "Wi-Fi 局域网")
                 } header: {
-                    Text("设备直连")
+                    Text("连接地址")
                 }
 
                 Section("配对文件") {
@@ -1151,7 +1150,7 @@ public struct RootView: View {
             "配对文件：\(vm.pairingRecord?.summary ?? "未导入")",
             "会话状态：\(vm.session.state.label)"
         ]
-        lines.append("直连：127.0.0.1（插件与设备同机，不走任何 VPN）")
+        lines.append("链路地址：回环 VPN 10.7.0.1（优先）→ 本机回环 127.0.0.1 → 设备局域网地址")
         if let crash = vm.previousCrash {
             lines.append("上次连接中途退出：\(crash)")
         }
