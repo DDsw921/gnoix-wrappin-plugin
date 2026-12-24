@@ -87,9 +87,14 @@ public struct RootView: View {
             }
         }
         .sheet(isPresented: $vm.showStatusSheet) { statusSheet }
+        .sheet(isPresented: $vm.showLoopbackPrompt) { loopbackPromptSheet }
         .onChange(of: vm.session.state) { _, newState in
+            // v1.0.49：失败且线索指向回环通道时，弹「请打开回环 VPN」面板
+            if case .failed(let message) = newState {
+                Task { await vm.noteLoopbackFailure(message) }
+                return
+            }
             // 离开失败态就允许下一次错误重新弹条
-            if case .failed = newState { return }
             dismissedError = nil
         }
     }
@@ -984,6 +989,110 @@ public struct RootView: View {
             prominentShadow: true
         )
         .frame(maxWidth: 520)
+    }
+
+    // MARK: 回环 VPN 提示
+
+    /// 宿主「回环 VPN · LocalDevVPN」没开时的提示面板（v1.0.49 重新加回来）。
+    ///
+    /// v1.0.35 有过这块，v1.0.41 把「回环通道体检」整段删掉时一起没了 ——
+    /// 之后用户点开始模拟只会看到顶部一条「三个地址都试过了」的红字，
+    /// 不知道该去宿主里把那个开关打开。这里只恢复**提示**，不恢复
+    /// 「启动回环通道」（那套要拉起宿主扩展，失败时会 abort 宿主，已确认不可用）。
+    private var loopbackPromptSheet: some View {
+        VStack(spacing: 0) {
+            Capsule()
+                .fill(.secondary.opacity(0.45))
+                .frame(width: 38, height: 5)
+                .padding(.top, 8)
+
+            Spacer(minLength: 16)
+
+            ZStack {
+                Circle()
+                    .fill(
+                        LinearGradient(colors: [Color(red: 0.36, green: 0.55, blue: 1.0),
+                                                Color(red: 0.20, green: 0.40, blue: 0.95)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                    )
+                    .frame(width: 72, height: 72)
+                Image(systemName: vm.isOnCellular ? "antenna.radiowaves.left.and.right" : "network")
+                    .font(.system(size: 28, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+
+            Text(vm.isOnCellular ? "当前在蜂窝网络" : "需要打开回环 VPN")
+                .font(.system(size: 21, weight: .semibold))
+                .padding(.top, 16)
+
+            Text(
+                vm.isOnCellular
+                    ? "插件要经 \(TunnelController.loopbackGateway) 访问本机 iPhone 的 62078 / 49152 端口，蜂窝网络下通常连不上。\n请先连上 Wi-Fi，并在 Gnoix 里打开「回环 VPN · LocalDevVPN」，等它握手完成后再点「重试检测」。"
+                    : "插件要经 \(TunnelController.loopbackGateway) 访问本机 iPhone 的 62078 / 49152 端口。\n请在 Gnoix 里打开「回环 VPN · LocalDevVPN」开关，等它握手完成后再点「重试检测」。"
+            )
+            .font(.system(size: 13.5))
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 26)
+            .padding(.top, 10)
+
+            HStack(spacing: 8) {
+                if vm.isCheckingLoopback {
+                    ProgressView().scaleEffect(0.8)
+                } else {
+                    Image(systemName: "dot.radiowaves.left.and.right")
+                        .font(.system(size: 12))
+                }
+                Text(vm.loopbackProbeText.isEmpty ? "尚未检测" : vm.loopbackProbeText)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 40)
+            .background(Color.primary.opacity(0.07), in: Capsule())
+            .padding(.horizontal, 22)
+            .padding(.top, 18)
+
+            Spacer(minLength: 16)
+
+            VStack(spacing: 10) {
+                Button {
+                    Task { await vm.retryLoopbackGateway() }
+                } label: {
+                    Text(vm.isCheckingLoopback ? "正在检测…" : "重试检测")
+                        .frame(maxWidth: .infinity)
+                }
+                .wrapPinPrimaryButton(tint: .blue)
+                .disabled(vm.isCheckingLoopback)
+
+                Button {
+                    openSystemVPNSettings()
+                } label: {
+                    Text("打开系统 VPN 设置").frame(maxWidth: .infinity)
+                }
+                .wrapPinSecondaryButton()
+
+                Button("先关掉") { vm.showLoopbackPrompt = false }
+                    .buttonStyle(.plain)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(minHeight: 32)
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 16)
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func openSystemVPNSettings() {
+        // 插件不能直接拉起宿主的「回环 VPN」页，只能把用户送到系统 VPN 列表
+        for text in ["App-prefs:root=General&path=VPN", UIApplication.openSettingsURLString] {
+            guard let url = URL(string: text) else { continue }
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+            return
+        }
     }
 
     // MARK: 连接状态

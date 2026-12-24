@@ -74,6 +74,15 @@ public final class WrapPinViewModel: ObservableObject {
     /// 宿主当前是否在蜂窝网络（「连接状态」里显示网络环境）
     @Published public private(set) var isOnCellular = false
 
+    /// v1.0.49：回环 VPN（宿主「回环 VPN · LocalDevVPN」）没开时的提示面板。
+    /// v1.0.35 有过这块，v1.0.41 连体检整段删掉时一起没了 —— 结果用户看到「地址都不通」
+    /// 的红字，却不知道该去宿主里把那个开关打开。
+    @Published public var showLoopbackPrompt = false
+    /// 面板里那行实时检测结果
+    @Published public var loopbackProbeText = ""
+    /// 「重试检测」是否正在跑
+    @Published public var isCheckingLoopback = false
+
     /// v1.0.37：连接过程的实时进度（轨迹的最后一步），显示在「建立中」下面。
     /// 以前那段转圈是静止的，用户根本分不清是在干活还是已经卡死。
     @Published public var progressText: String = ""
@@ -730,5 +739,45 @@ public final class WrapPinViewModel: ObservableObject {
 
     public func setBool(_ value: Bool, for key: String) {
         preferences.set(value, forKey: key)
+    }
+
+    // MARK: 回环 VPN 提示（v1.0.49）
+
+    /// 会话失败时调：文案里带「回环 / 端口 / 隧道」线索，且网关实测不通，就弹提示面板。
+    ///
+    /// 为什么不只看文案：v1.0.43 之后 RSD 会依次试三个地址，失败文案里必然含「回环」，
+    /// 但失败也可能是别的原因（配对文件坏、宿主没广播）。所以这里补一次 `10.7.0.1` 实测，
+    /// 网关真通就不弹，避免瞎打扰。
+    public func noteLoopbackFailure(_ message: String) async {
+        guard !showLoopbackPrompt else { return }
+        let looksLikeLoopback = message.contains("回环")
+            || message.contains("62078") || message.contains("49152")
+            || message.contains("utun") || message.contains("隧道")
+            || message.contains(TunnelController.loopbackGateway)
+        guard looksLikeLoopback else { return }
+
+        let probe = await tunnel.probeLoopbackGateway()
+        loopbackProbeText = probe.headline
+        logger.log("[WrapPin] 回环 VPN 提示：\(probe.headline)", level: .info, tag: "tunnel")
+        // 网关是通的（说明开关已开），失败另有原因 —— 别弹这个面板
+        guard !probe.reachable else { return }
+
+        TraceLog.step("提示：回环 VPN 未就绪，弹面板等用户打开")
+        showLoopbackPrompt = true
+    }
+
+    /// 面板里的「重试检测」：重探网关，通了就自动关面板。
+    @discardableResult
+    public func retryLoopbackGateway() async -> Bool {
+        isCheckingLoopback = true
+        loopbackProbeText = "正在检测 \(TunnelController.loopbackGateway)…"
+        let probe = await tunnel.probeLoopbackGateway()
+        loopbackProbeText = probe.headline
+        isCheckingLoopback = false
+        if probe.reachable {
+            showLoopbackPrompt = false
+            return true
+        }
+        return false
     }
 }

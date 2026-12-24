@@ -105,4 +105,44 @@ public final class TunnelController {
         state = .connected("直连本机 127.0.0.1")
         return state
     }
+
+    // MARK: 回环 VPN 网关探测（提示面板用）
+
+    /// 只探宿主回环 VPN 的网关 `10.7.0.1`，不掺 127.0.0.1 —— 目的是回答
+    /// 「用户到底有没有把宿主那个「回环 VPN · LocalDevVPN」开关打开」。
+    ///
+    /// 62078 是 Lockdown 通道（宿主在这个口上监听），49152 是 remoted 的固定口；
+    /// 两个都不通基本就是开关没开（或隧道还没握手完）。任一可连即认为网关活着。
+    public struct LoopbackGatewayProbe: Equatable, Sendable {
+        /// 62078 是否可连
+        public let lockdownOK: Bool
+        /// 49152 是否可连
+        public let rsdOK: Bool
+        /// 逐端口失败原因，写进日志/面板
+        public let reason: String
+
+        public var reachable: Bool { lockdownOK || rsdOK }
+
+        /// 面板里显示的一行中文。
+        public var headline: String {
+            if reachable {
+                return "网关 \(TunnelController.loopbackGateway) 可连（62078 \(lockdownOK ? "通" : "不通") · 49152 \(rsdOK ? "通" : "不通")）"
+            }
+            return "网关 \(TunnelController.loopbackGateway) 不可连：\(reason)"
+        }
+    }
+
+    /// 探一次回环 VPN 网关。默认两个端口各 0.6s，最坏 1.2s，调用方在后台线程。
+    public func probeLoopbackGateway(timeout: TimeInterval = 0.6) async -> LoopbackGatewayProbe {
+        let gateway = TunnelController.loopbackGateway
+        let lockdownPort = TunnelController.lockdownPort
+        let rsdPort = TunnelController.remotePairingPort
+        return await Task.detached(priority: .userInitiated) {
+            let lockdown = LinkProbe.canConnect(host: gateway, port: lockdownPort, timeout: timeout)
+            let rsd = LinkProbe.canConnect(host: gateway, port: rsdPort, timeout: timeout)
+            return LoopbackGatewayProbe(lockdownOK: lockdown.ok,
+                                        rsdOK: rsd.ok,
+                                        reason: "62078 \(lockdown.reason)；49152 \(rsd.reason)")
+        }.value
+    }
 }
