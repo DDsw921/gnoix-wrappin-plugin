@@ -241,22 +241,6 @@ public enum RemotePairingBrowser {
         cacheLock.unlock()
     }
 
-    /// 已缓存广播里的 RSD 端口（**只读缓存，不触发浏览**）。
-    ///
-    /// v1.0.48：给回环 VPN 探测用。宿主的判定是「10.7.0.1 + (49152 ∪ 所有已发现的动态端口)」
-    /// （见 LoopbackVPNManager 的 rsdPorts），只看 49152 会在 RSD 端口漂移时误判「VPN 没开」。
-    public static func cachedPorts() -> [UInt16] {
-        cacheLock.lock()
-        let peers = cachedPeers
-        cacheLock.unlock()
-        var seen = Set<UInt16>()
-        var ports: [UInt16] = []
-        for peer in peers where peer.port != 0 && seen.insert(peer.port).inserted {
-            ports.append(peer.port)
-        }
-        return ports
-    }
-
     // MARK: - 连接反查（主路径）
 
     /// 连一次广播地址，从 `currentPath.remoteEndpoint` 反查端口。

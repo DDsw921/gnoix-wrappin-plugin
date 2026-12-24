@@ -648,9 +648,16 @@ public final class WrapPinViewModel: ObservableObject {
         }
         flush()
 
-        // v1.0.48：先扫 mDNS，再探回环 VPN。
-        // 顺序很重要 —— 宿主的 RSD 通道判定是「10.7.0.1 : (49152 ∪ mDNS 已发现的动态端口)」，
-        // 动态口（真机上出现过 52748）只有扫完广播才知道。先探后扫会漏掉它。
+        progressText = "正在探测回环 VPN 与本机端口…"
+        let selfState = await tunnel.probe()
+        let vpn = await Task.detached(priority: .userInitiated) { LoopbackVPN.inspect() }.value
+        lines.append(vpn.label)
+        for line in vpn.detailLines { lines.append(line) }
+        lines.append("  · 识别方式：插件读不到宿主的 VPN 开关（GnoixModuleContext 没有这个接口），只能自己看 10.7.x 网卡 + 探 62078 / 49152 —— 与宿主 LoopbackVPNManager 的判断一致")
+        lines.append("地址顺序：回环 VPN \(TunnelController.loopbackGateway)（优先）→ 本机回环 127.0.0.1 → 设备局域网地址")
+        lines.append("  · 探测结果：\(selfState.label)")
+        flush()
+
         // iOS 17+ 关键一步：设备靠 mDNS 广播 remotepairing 端口，不走固定端口。
         // 这里把广播和真实建链结果都打出来，用户一键复制就能定位问题。
         progressText = "正在浏览 remotepairing 广播…"
@@ -666,18 +673,6 @@ public final class WrapPinViewModel: ObservableObject {
                 lines.append("  · \(peer.display)\(txt)")
             }
         }
-        flush()
-
-        progressText = "正在探测回环 VPN 与本机端口…"
-        let selfState = await tunnel.probe()
-        let vpn = await Task.detached(priority: .userInitiated) { LoopbackVPN.inspect() }.value
-        lines.append(vpn.label)
-        for line in vpn.detailLines { lines.append(line) }
-        let probed = LoopbackVPN.probePorts().map(String.init).joined(separator: " / ")
-        lines.append("  · 识别方式：插件读不到宿主的 VPN 开关（GnoixModuleContext 没有这个接口），只能自己探端口 —— 本次探 \(probed)")
-        lines.append("  · 通道对照：62078 = Lockdown 通道（宿主 loopbackLockdownReachable，定位模拟靠它）；49152 与 mDNS 动态口 = RSD 通道（宿主 loopbackRSDReachable，服务枚举 / DTX 靠它）")
-        lines.append("地址顺序：回环 VPN \(TunnelController.loopbackGateway)（优先）→ 本机回环 127.0.0.1 → 设备局域网地址")
-        lines.append("  · 探测结果：\(selfState.label)")
         flush()
 
         if let record = pairing.load() {

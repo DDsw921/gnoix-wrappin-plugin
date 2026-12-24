@@ -20,10 +20,6 @@
 //  插件仍然拿不到宿主的开关状态，但可以自己看网卡 + 探端口 —— 见 LoopbackVPN.swift。
 //  地址顺序：10.7.0.1（宿主开了回环 VPN 才有）→ 127.0.0.1 → 设备自己的局域网地址。
 //
-//  v1.0.48：宿主其实是**两条**回环通道 —— 62078（Lockdown，定位模拟用）与
-//  49152 ∪ mDNS 动态端口（RSD，服务枚举 / DTX 用）。探测端口集合改走
-//  LoopbackVPN.probePorts()，不再写死两个固定口。
-//
 
 import Foundation
 import GnoixPluginKit
@@ -104,8 +100,7 @@ public final class TunnelController {
         switch vpn.phase {
         case .reachable:
             let iface = vpn.interface.map { " @ \($0)" } ?? ""
-            let port = vpn.port.map { "，\($0)（\(LoopbackVPN.channelName(for: $0))）可连" } ?? ""
-            state = .connected("宿主回环 VPN 已连接（\(vpn.address ?? TunnelController.loopbackGateway)\(iface)\(port)）")
+            state = .connected("宿主回环 VPN 已连接（\(vpn.address ?? TunnelController.loopbackGateway)\(iface)）")
         case .addressOnly:
             state = .failed("回环 VPN 已下发 \(vpn.address ?? TunnelController.loopbackGateway)，端口还没响应（等几秒重试）")
         case .off:
