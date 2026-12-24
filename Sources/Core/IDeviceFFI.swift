@@ -268,6 +268,15 @@ public final class IDeviceFFI {
         }
 
         failureDetail = log.joined(separator: "\n")
+        if !log.isEmpty {
+            failureDetail += """
+
+            提示：Gnoix v1.3.40 起 IDevice.framework 从 9.18MB 换成 3.4MB 的精简构建，
+            导出符号从 28785 个降到 101 个，插件依赖的 rp_pairing_file_from_bytes /
+            adapter_connect / adapter_send / adapter_recv / rsd_get_services 全部消失
+            （二进制里连字符串都搜不到）。遇到这个情况请把宿主回退到 v1.3.39。
+            """
+        }
         return false
     }
 
@@ -413,6 +422,15 @@ public final class IDeviceFFI {
         var lines: [String] = []
         if let path = caps.loadedPath { lines.append("加载路径：\(path)") }
         lines.append("命中候选符号：\(caps.exported.count)/\(SymbolCatalog.all.count)")
+
+        // v1.0.46：宿主 v1.3.40 把 IDevice.framework 从 9.18MB 换成 3.4MB 的精简构建，
+        // 导出表从 28785 个降到 101 个（只剩 lockdownd / afc / installation_proxy /
+        // misagent / image_mounter / cryptexd / debug_proxy / heartbeat / plist 这些
+        // 宿主自己装机要用到的客户端），RSD 裸流那套一个不留。
+        if caps.exported.count * 2 < SymbolCatalog.all.count {
+            lines.append("⚠️ 宿主 IDevice 是精简版（只导出 \(caps.exported.count) 个符号）：Gnoix v1.3.40 起不再导出 adapter_connect / adapter_send / adapter_recv / rsd_get_services / rp_pairing_file_from_bytes|to_bytes|generate，定位模拟无法工作")
+            lines.append("   处置：把宿主回退到 v1.3.39（IDevice 仍是全量版，9181072 字节）")
+        }
 
         for group in SymbolCatalog.order {
             if caps.availableGroups.contains(group) {
