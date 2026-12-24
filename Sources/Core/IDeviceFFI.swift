@@ -282,6 +282,21 @@ public final class IDeviceFFI {
 
     private static var candidatePaths: [String] {
         var paths: [String] = []
+
+        // v1.0.47：先试插件自带的那份 IDevice。
+        // 宿主 v1.3.40 把 IDevice.framework 换成 3.4MB 的精简构建（导出 28785 → 101），
+        // 插件依赖的 rp_pairing_file_from_bytes / adapter_connect / rsd_get_services
+        // 全部消失，宿主的副本已经彻底不能用了。打包时把 v1.3.39 的全量版（9.18MB）
+        // 改名为 WrapIDevice 一起塞进插件 —— 不改名的话 install name 与宿主那份相同，
+        // dyld 会直接返回已加载的旧镜像。
+        //   外部安装模式：<Plugin>.framework/Frameworks/WrapIDevice.framework/WrapIDevice
+        //   内嵌安装模式：宿主会把私有依赖展平到 Gnoix.app/Frameworks/（嵌套目录被删）
+        let pluginBundle = Bundle(for: IDeviceFFI.self)
+        paths.append(pluginBundle.bundleURL
+            .appendingPathComponent("Frameworks/WrapIDevice.framework/WrapIDevice").path)
+        paths.append(Bundle.main.bundleURL
+            .appendingPathComponent("Frameworks/WrapIDevice.framework/WrapIDevice").path)
+
         // 与宿主 Gnoix/AutoSign/Services/SideFFI.swift 完全一致的取法
         paths.append(Bundle.main.bundleURL
             .appendingPathComponent("Frameworks/IDevice.framework/IDevice").path)

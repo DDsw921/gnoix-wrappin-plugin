@@ -651,7 +651,7 @@ public final class WrapPinViewModel: ObservableObject {
         progressText = "正在探测回环 VPN 与本机端口…"
         let selfState = await tunnel.probe()
         let vpn = await Task.detached(priority: .userInitiated) { LoopbackVPN.inspect() }.value
-        lines.append("回环 VPN：\(vpn.label)")
+        lines.append(vpn.label)
         for line in vpn.detailLines { lines.append(line) }
         lines.append("  · 识别方式：插件读不到宿主的 VPN 开关（GnoixModuleContext 没有这个接口），只能自己看 10.7.x 网卡 + 探 62078 / 49152 —— 与宿主 LoopbackVPNManager 的判断一致")
         lines.append("地址顺序：回环 VPN \(TunnelController.loopbackGateway)（优先）→ 本机回环 127.0.0.1 → 设备局域网地址")
