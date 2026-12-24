@@ -88,6 +88,8 @@ public final class WrapPinViewModel: ObservableObject {
     @Published public var tunnelJumpApp: TunnelJumpApp = .localDevVPN
     /// 拉不起所选 App 时的红字（对应上游那张「无法打开所选隧道应用…安装 X」）。
     @Published public var tunnelJumpError: String?
+    /// v1.0.51：蜂窝下从隧道 App 回来、会话真的连上了 → 上游图2「现在可以重新开启蜂窝网络」。
+    @Published public var showTunnelSuccess = false
     /// 已经跳去隧道 App，等用户回到前台后再探一次。
     private var pendingReturnFromTunnel = false
 
@@ -774,6 +776,7 @@ public final class WrapPinViewModel: ObservableObject {
 
         TraceLog.step("提示：回环 VPN 未就绪，弹面板等用户打开")
         tunnelJumpError = nil
+        showTunnelSuccess = false
         showLoopbackPrompt = true
 
         // v1.0.50：蜂窝网络下直接跳到隧道 App（对齐上游「如果是流量直接跳转」），
@@ -814,15 +817,38 @@ public final class WrapPinViewModel: ObservableObject {
         UIApplication.shared.open(url, options: [:], completionHandler: nil)
     }
 
-    /// 从隧道 App 回到插件前台后调用：重探网关，通了就关面板。
+    /// 从隧道 App 回到插件前台后调用：重探网关 + **真的连一次**，通了就关面板。
     ///
-    /// 只有真的跳过（pendingReturnFromTunnel）才检查，避免用户切个微信回来也触发。
+    /// v1.0.51 两个修正：
+    ///   ① 判据从「10.7.0.1 端口通不通」改成「会话能不能起来」—— 用户选的隧道 App
+    ///      未必是 LocalDevVPN，网关地址也就未必是 10.7.0.1，端口探测只能当提示；
+    ///   ② 回来必须自动跑（v1.0.50 只挂了 scenePhase，宿主是 UIKit 时它不会变，等于没触发），
+    ///      RootView 现在同时监听 `didBecomeActiveNotification`。
     public func afterReturnFromTunnel() async {
         guard pendingReturnFromTunnel else { return }
         pendingReturnFromTunnel = false
+
+        isCheckingLoopback = true
+        defer { isCheckingLoopback = false }
+
         let probe = await tunnel.probeLoopbackGateway()
-        loopbackProbeText = probe.headline
+        loopbackProbeText = Self.stamped(probe.headline)
         logger.log("[WrapPin] 返回后复检：\(probe.headline)", level: .info, tag: "tunnel")
+        TraceLog.step("返回后复检：\(probe.headline)")
+
+        // 端口负面缓存先清掉：设备重启/隧道重连后 RSD 端口会换，旧失败记录会挡住重连
+        RSDTunnel.clearDeadCache()
+        if selectedPlace != nil {
+            await startFixedAtSelection()
+            if session.state.isActive {
+                tunnelJumpError = nil
+                showLoopbackPrompt = false
+                presentTunnelSuccessIfCellular()
+                TraceLog.step("返回后复检：模拟定位已就绪")
+                return
+            }
+        }
+
         if probe.reachable {
             tunnelJumpError = nil
             showLoopbackPrompt = false
@@ -832,15 +858,45 @@ public final class WrapPinViewModel: ObservableObject {
         }
     }
 
-    /// 面板里的「重试检测」：重探网关，通了就自动关面板。
+    /// 蜂窝下连上了才弹上游图2 那张「现在可以重新开启蜂窝网络」。
+    /// 面板刚关掉就换一张 sheet 会撞车，所以晚一拍再弹。
+    private func presentTunnelSuccessIfCellular() {
+        guard isOnCellular else { return }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 380_000_000)
+            showTunnelSuccess = true
+        }
+    }
+
+    /// 检测结果前面加时间戳：用户能一眼看出「确实又跑了一次」。
+    private static func stamped(_ text: String) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return "\(formatter.string(from: Date())) · \(text)"
+    }
+
+    /// 面板里的「重新检查」：清缓存 → 探端口 → **再真连一次**，通了就自动关面板。
     @discardableResult
     public func retryLoopbackGateway() async -> Bool {
         isCheckingLoopback = true
+        defer { isCheckingLoopback = false }
+
+        RSDTunnel.clearDeadCache()
         loopbackProbeText = "正在检测 \(TunnelController.loopbackGateway)…"
         let probe = await tunnel.probeLoopbackGateway()
-        loopbackProbeText = probe.headline
-        isCheckingLoopback = false
+        loopbackProbeText = Self.stamped(probe.headline)
+
+        if selectedPlace != nil {
+            await startFixedAtSelection()
+            if session.state.isActive {
+                tunnelJumpError = nil
+                showLoopbackPrompt = false
+                presentTunnelSuccessIfCellular()
+                return true
+            }
+        }
         if probe.reachable {
+            tunnelJumpError = nil
             showLoopbackPrompt = false
             return true
         }

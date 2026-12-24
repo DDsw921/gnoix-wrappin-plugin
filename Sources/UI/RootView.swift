@@ -20,6 +20,7 @@
 import SwiftUI
 import MapKit
 import UIKit
+import Combine
 
 public struct RootView: View {
 
@@ -90,6 +91,8 @@ public struct RootView: View {
         }
         .sheet(isPresented: $vm.showStatusSheet) { statusSheet }
         .sheet(isPresented: $vm.showLoopbackPrompt) { loopbackPromptSheet }
+        // v1.0.51：上游图2「现在可以重新开启蜂窝网络」
+        .sheet(isPresented: $vm.showTunnelSuccess) { tunnelSuccessSheet }
         .onChange(of: vm.session.state) { _, newState in
             // v1.0.49：失败且线索指向回环通道时，弹「请打开回环 VPN」面板
             if case .failed(let message) = newState {
@@ -99,8 +102,13 @@ public struct RootView: View {
             // 离开失败态就允许下一次错误重新弹条
             dismissedError = nil
         }
+        // 宿主是 UIKit，scenePhase 常常一直是 .active（不变化就不触发 onChange），
+        // 所以真正管用的是这条 didBecomeActive —— 从隧道 App 回来必发。
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            Task { await vm.afterReturnFromTunnel() }
+        }
         .onChange(of: scenePhase) { _, phase in
-            // v1.0.50：用户被跳到隧道 App 再回来，回前台时复检一次 10.7.0.1
+            // v1.0.50：用户被跳到隧道 App 再回来，回前台时复检
             guard phase == .active else { return }
             Task { await vm.afterReturnFromTunnel() }
         }
@@ -1078,6 +1086,19 @@ public struct RootView: View {
                 .padding(.horizontal, 22)
                 .padding(.top, 18)
 
+                // 端口被 RST（拒绝连接）= 隧道根本没连上，不是端口填错 —— 这点必须说明，
+                // 否则用户会以为是插件探测端口不对，反复点「重新检查」。
+                if vm.loopbackProbeText.contains("拒绝连接") {
+                    Text("端口被拒绝说明隧道还没建立：请在 \(vm.tunnelJumpApp.title) 里点「连接 / 开启」，"
+                         + "看到状态变成已连接后再回到 Gnoix，插件会自动复检。")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.orange)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                        .padding(.top, 8)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 Spacer(minLength: 16)
 
                 VStack(spacing: 10) {
@@ -1140,6 +1161,70 @@ public struct RootView: View {
         return "插件要经 \(gateway) 访问本机 iPhone 的 62078 / 49152 端口。\n"
             + "请在 Gnoix 里打开「回环 VPN · LocalDevVPN」开关，或在 \(app) 里建立隧道，"
             + "等握手完成后再点「重新检查」。"
+    }
+
+    /// v1.0.51：蜂窝下从隧道 App 回来、会话真连上了 —— 上游图2 那张成功页。
+    /// 文案一比一照抄上游：标题「现在可以重新开启蜂窝网络」，正文说明模拟定位会保持。
+    private var tunnelSuccessSheet: some View {
+        VStack(spacing: 0) {
+            Capsule()
+                .fill(.secondary.opacity(0.45))
+                .frame(width: 38, height: 5)
+                .padding(.top, 8)
+
+            Spacer(minLength: 18)
+
+            ZStack {
+                Circle()
+                    .fill(
+                        LinearGradient(colors: [Color(red: 0.42, green: 0.85, blue: 0.62),
+                                                Color(red: 0.20, green: 0.72, blue: 0.50)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                    )
+                    .frame(width: 78, height: 78)
+                Image(systemName: "checkmark")
+                    .font(.system(size: 36, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+
+            Text("现在可以重新开启蜂窝网络")
+                .font(.system(size: 21, weight: .semibold))
+                .multilineTextAlignment(.center)
+                .padding(.top, 18)
+                .padding(.horizontal, 22)
+
+            Text("安全定位会话已就绪。现在可以恢复蜂窝网络，模拟定位会继续保持。")
+                .font(.system(size: 13.5))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 28)
+                .padding(.top, 10)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 6) {
+                Image(systemName: "location.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                Text("模拟定位已启用")
+                    .font(.system(size: 15, weight: .semibold))
+            }
+            .foregroundStyle(Color(red: 0.16, green: 0.72, blue: 0.44))
+            .padding(.top, 20)
+
+            Spacer(minLength: 22)
+
+            Button {
+                vm.showTunnelSuccess = false
+            } label: {
+                Text("完成")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 132, height: 44)
+                    .background(Color.accentColor, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .padding(.bottom, 22)
+        }
+        .presentationDetents([.medium])
     }
 
     private func openSystemVPNSettings() {
