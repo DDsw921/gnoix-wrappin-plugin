@@ -268,35 +268,11 @@ public final class IDeviceFFI {
         }
 
         failureDetail = log.joined(separator: "\n")
-        if !log.isEmpty {
-            failureDetail += """
-
-            提示：Gnoix v1.3.40 起 IDevice.framework 从 9.18MB 换成 3.4MB 的精简构建，
-            导出符号从 28785 个降到 101 个，插件依赖的 rp_pairing_file_from_bytes /
-            adapter_connect / adapter_send / adapter_recv / rsd_get_services 全部消失
-            （二进制里连字符串都搜不到）。遇到这个情况请把宿主回退到 v1.3.39。
-            """
-        }
         return false
     }
 
     private static var candidatePaths: [String] {
         var paths: [String] = []
-
-        // v1.0.47：先试插件自带的那份 IDevice。
-        // 宿主 v1.3.40 把 IDevice.framework 换成 3.4MB 的精简构建（导出 28785 → 101），
-        // 插件依赖的 rp_pairing_file_from_bytes / adapter_connect / rsd_get_services
-        // 全部消失，宿主的副本已经彻底不能用了。打包时把 v1.3.39 的全量版（9.18MB）
-        // 改名为 WrapIDevice 一起塞进插件 —— 不改名的话 install name 与宿主那份相同，
-        // dyld 会直接返回已加载的旧镜像。
-        //   外部安装模式：<Plugin>.framework/Frameworks/WrapIDevice.framework/WrapIDevice
-        //   内嵌安装模式：宿主会把私有依赖展平到 Gnoix.app/Frameworks/（嵌套目录被删）
-        let pluginBundle = Bundle(for: IDeviceFFI.self)
-        paths.append(pluginBundle.bundleURL
-            .appendingPathComponent("Frameworks/WrapIDevice.framework/WrapIDevice").path)
-        paths.append(Bundle.main.bundleURL
-            .appendingPathComponent("Frameworks/WrapIDevice.framework/WrapIDevice").path)
-
         // 与宿主 Gnoix/AutoSign/Services/SideFFI.swift 完全一致的取法
         paths.append(Bundle.main.bundleURL
             .appendingPathComponent("Frameworks/IDevice.framework/IDevice").path)
@@ -437,15 +413,6 @@ public final class IDeviceFFI {
         var lines: [String] = []
         if let path = caps.loadedPath { lines.append("加载路径：\(path)") }
         lines.append("命中候选符号：\(caps.exported.count)/\(SymbolCatalog.all.count)")
-
-        // v1.0.46：宿主 v1.3.40 把 IDevice.framework 从 9.18MB 换成 3.4MB 的精简构建，
-        // 导出表从 28785 个降到 101 个（只剩 lockdownd / afc / installation_proxy /
-        // misagent / image_mounter / cryptexd / debug_proxy / heartbeat / plist 这些
-        // 宿主自己装机要用到的客户端），RSD 裸流那套一个不留。
-        if caps.exported.count * 2 < SymbolCatalog.all.count {
-            lines.append("⚠️ 宿主 IDevice 是精简版（只导出 \(caps.exported.count) 个符号）：Gnoix v1.3.40 起不再导出 adapter_connect / adapter_send / adapter_recv / rsd_get_services / rp_pairing_file_from_bytes|to_bytes|generate，定位模拟无法工作")
-            lines.append("   处置：把宿主回退到 v1.3.39（IDevice 仍是全量版，9181072 字节）")
-        }
 
         for group in SymbolCatalog.order {
             if caps.availableGroups.contains(group) {

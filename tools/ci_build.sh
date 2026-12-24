@@ -80,24 +80,8 @@ else
 fi
 
 echo
-echo "→ [3.5/4] 准备内嵌的全量版 IDevice（v1.0.47 起）"
-IDEVICE_BIN="$WORK/Frameworks/IDevice.framework/IDevice"
-if [[ ! -f "$IDEVICE_BIN" ]]; then
-  # 契约层命中缓存时不会重新 clone，宿主的 Frameworks 目录可能根本不存在
-  mkdir -p "$WORK/Frameworks/IDevice.framework"
-  curl -fsSL --retry 3 --max-time 180 \
-    "https://raw.githubusercontent.com/oilycn/Gnoix/v1.3.39/Frameworks/IDevice.framework/IDevice" \
-    -o "$IDEVICE_BIN" || rm -f "$IDEVICE_BIN"
-fi
-if [[ -f "$IDEVICE_BIN" ]]; then
-  echo "  IDevice = $(stat -f%z "$IDEVICE_BIN") 字节（全量版应为 9181072）"
-else
-  echo "  ⚠ 没拿到 IDevice，插件将只能依赖宿主那份（v1.3.40 上不可用）"
-fi
-
-echo
 echo "→ [4/4] 编译插件 + 打包"
-GNOIX_PLUGINKIT="$FW_DIR" GNOIX_IDEVICE="$IDEVICE_BIN" "$ROOT/Build/build.sh"
+GNOIX_PLUGINKIT="$FW_DIR" "$ROOT/Build/build.sh"
 "$ROOT/Build/package.sh"
 
 echo

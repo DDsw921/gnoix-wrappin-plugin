@@ -13,11 +13,8 @@
 //  所以 v1.0.42「整层是假的」这个判断是错的 —— 真正假的只有 62078 那个端口的
 //  SYN-ACK，RSD 端口是好的。
 //
-//  但「拉起宿主扩展 / 管 VPN」这套东西仍然是无效的（插件是动态库，带不了 Packet Tunnel
-//  扩展），那部分不再恢复。
-//
-//  v1.0.46：宿主 1.3.40 把回环 VPN 做成了正式功能（10.7.0.1 → 10.7.0.2、监听 62078），
-//  插件仍然拿不到宿主的开关状态，但可以自己看网卡 + 探端口 —— 见 LoopbackVPN.swift。
+//  但「拉起宿主扩展 / 管 VPN / 检测虚拟网卡」这套东西仍然是无效的（插件是动态库，
+//  带不了 Packet Tunnel 扩展），那部分不再恢复；这里只保留一个地址常量。
 //  地址顺序：10.7.0.1（宿主开了回环 VPN 才有）→ 127.0.0.1 → 设备自己的局域网地址。
 //
 
@@ -83,40 +80,23 @@ public final class TunnelController {
     /// 所以这里不通也不代表不能模拟定位 —— v1.0.41 之前把它当闸门，
     /// 结果「隧道合成 SYN-ACK → 误判就绪 → 建链失败」和「真的没监听 → 直接中止」
     /// 两种误判同时存在，反而把真实原因藏起来了。
-    ///
-    /// v1.0.46：回环 VPN 的识别改走 `LoopbackVPN.inspect()` ——
-    /// 先看网卡里有没有 10.7.x（宿主 1.3.40 的回环 VPN 会给本机下发 10.7.0.1），
-    /// 再探宿主的 62078 与 remoted 的 49152。三个状态（没开 / 有地址没握手 / 真通）
-    /// 现在能在状态卡片和诊断日志里分开显示，不再混成一句「不可连」。
     public func probe() async -> TunnelState {
-        let result = await Task.detached(priority: .userInitiated) { () -> (LoopbackVPNStatus, Bool, String) in
-            let vpn = LoopbackVPN.inspect()
-            let loop = LinkProbe.canConnect(host: TunnelController.selfHost,
-                                            port: 49_152, timeout: 0.4)
-            return (vpn, loop.ok, loop.reason)
+        let result = await Task.detached(priority: .userInitiated) { () -> (Bool, Bool, String) in
+            // 先看宿主回环 VPN 在不在（RSD 走这条路才通），再看纯回环。
+            let gateway = LinkProbe.canConnect(host: TunnelController.loopbackGateway,
+                                               port: 49_152, timeout: 0.6)
+            let loop = LinkProbe.canConnect(host: "127.0.0.1", port: 49_152, timeout: 0.4)
+            return (gateway.ok, loop.ok, "\(gateway.reason) | \(loop.reason)")
         }.value
 
-        let vpn = result.0
-        switch vpn.phase {
-        case .reachable:
-            let iface = vpn.interface.map { " @ \($0)" } ?? ""
-            state = .connected("宿主回环 VPN 已连接（\(vpn.address ?? TunnelController.loopbackGateway)\(iface)）")
-        case .addressOnly:
-            state = .failed("回环 VPN 已下发 \(vpn.address ?? TunnelController.loopbackGateway)，端口还没响应（等几秒重试）")
-        case .off:
-            // VPN 没开时 127.0.0.1:49152 偶尔能连上（隧道 SYN-ACK 假象），仅作参考不当作就绪。
-            if result.1 {
-                state = .connected("直连本机 127.0.0.1:49152 可连")
-            } else {
-                state = .disconnected
-            }
+        if result.0 {
+            state = .connected("宿主回环 VPN 可连（\(TunnelController.loopbackGateway)）")
+        } else if result.1 {
+            state = .connected("直连本机 127.0.0.1:49152 可连")
+        } else {
+            state = .disconnected
         }
-
-        logger.log("[WrapPin] 本机探测：\(vpn.label)", level: .info, tag: "tunnel")
-        for line in vpn.detailLines {
-            logger.log("[WrapPin] \(line)", level: .info, tag: "tunnel")
-        }
-        logger.log("[WrapPin] 纯回环：\(result.2)", level: .info, tag: "tunnel")
+        logger.log("[WrapPin] 本机探测：\(result.2)", level: .info, tag: "tunnel")
         return state
     }
 

@@ -79,44 +79,6 @@ echo "→ 写入 Info.plist"
 cp "$ROOT/Build/Info.plist" "$FRAMEWORK/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable $MODULE" "$FRAMEWORK/Info.plist" >/dev/null 2>&1 || true
 
-# ---- 内嵌全量版 IDevice（v1.0.47）----
-# 宿主 v1.3.40 起把 Frameworks/IDevice.framework 换成 3.4MB 的精简构建（导出 28785 → 101），
-# 插件依赖的 rp_pairing_file_from_bytes / adapter_* / rsd_get_services 全部消失，
-# 所以插件自带一份 v1.3.39 的全量版（9181072 字节），改名为 WrapIDevice 避免与宿主
-# 那份同 install name 的镜像被 dyld 去重。
-IDEVICE_SRC="${GNOIX_IDEVICE:-}"
-if [[ -n "$IDEVICE_SRC" && -f "$IDEVICE_SRC" ]]; then
-  if ! grep -aq "adapter_connect" "$IDEVICE_SRC"; then
-    echo "✗ $IDEVICE_SRC 是精简版 IDevice（二进制里没有 adapter_connect），不能内嵌" >&2
-    exit 2
-  fi
-  DEP="$FRAMEWORK/Frameworks/WrapIDevice.framework"
-  mkdir -p "$DEP"
-  cp "$IDEVICE_SRC" "$DEP/WrapIDevice"
-  chmod 755 "$DEP/WrapIDevice"
-  xcrun install_name_tool -id "@rpath/WrapIDevice.framework/WrapIDevice" "$DEP/WrapIDevice"
-  cat > "$DEP/Info.plist" <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>CFBundleExecutable</key><string>WrapIDevice</string>
-	<key>CFBundleIdentifier</key><string>cn.oily.wrappin.wrapidevice</string>
-	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-	<key>CFBundleName</key><string>WrapIDevice</string>
-	<key>CFBundlePackageType</key><string>FMWK</string>
-	<key>CFBundleShortVersionString</key><string>1.3.39</string>
-	<key>CFBundleVersion</key><string>1</string>
-	<key>MinimumOSVersion</key><string>13.0</string>
-</dict>
-</plist>
-PLIST
-  codesign --force --sign - --timestamp=none "$DEP" >/dev/null 2>&1 || true
-  echo "→ 已内嵌 WrapIDevice.framework（$(stat -f%z "$DEP/WrapIDevice") 字节）"
-else
-  echo "! 没有 GNOIX_IDEVICE，跳过内嵌 IDevice —— 宿主 v1.3.40 上本插件将不可用"
-fi
-
 echo "→ ad-hoc 签名（宿主加载时会用同源证书重新签名）"
 codesign --force --sign - --timestamp=none "$FRAMEWORK" >/dev/null
 
