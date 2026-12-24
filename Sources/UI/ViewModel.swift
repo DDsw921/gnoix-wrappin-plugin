@@ -11,6 +11,7 @@ import SwiftUI
 import MapKit
 import Combine
 import Network
+import UIKit
 import GnoixPluginKit
 
 @MainActor
@@ -83,6 +84,13 @@ public final class WrapPinViewModel: ObservableObject {
     /// 「重试检测」是否正在跑
     @Published public var isCheckingLoopback = false
 
+    /// v1.0.50：设置里的「隧道跳转」选中的 App（连不上时自动拉起它）。
+    @Published public var tunnelJumpApp: TunnelJumpApp = .localDevVPN
+    /// 拉不起所选 App 时的红字（对应上游那张「无法打开所选隧道应用…安装 X」）。
+    @Published public var tunnelJumpError: String?
+    /// 已经跳去隧道 App，等用户回到前台后再探一次。
+    private var pendingReturnFromTunnel = false
+
     /// v1.0.37：连接过程的实时进度（轨迹的最后一步），显示在「建立中」下面。
     /// 以前那段转圈是静止的，用户根本分不清是在干活还是已经卡死。
     @Published public var progressText: String = ""
@@ -115,6 +123,8 @@ public final class WrapPinViewModel: ObservableObject {
         // 继续沿用会导致国内地图选点偏移 ~600m；新 key 默认 gcj02。
         self.coordinateMode = CoordinateMode(rawValue: context.preferences.string(forKey: "wrappin.coordinateMode.v2") ?? "gcj02") ?? .gcj02
         self.scope = SearchScope(rawValue: context.preferences.string(forKey: "wrappin.searchScope") ?? "domestic") ?? .domestic
+        // v1.0.50：隧道跳转选中的 App（没存过默认 LocalDevVPN）
+        self.tunnelJumpApp = TunnelJumpApp.stored(context.preferences.string(forKey: TunnelJumpApp.preferencesKey) ?? "")
         self.pairingRecord = pairingStore.load()
 
         // 把会话状态转发给视图（LocationSession 自身也是 ObservableObject，这里做一次桥接）
@@ -763,7 +773,63 @@ public final class WrapPinViewModel: ObservableObject {
         guard !probe.reachable else { return }
 
         TraceLog.step("提示：回环 VPN 未就绪，弹面板等用户打开")
+        tunnelJumpError = nil
         showLoopbackPrompt = true
+
+        // v1.0.50：蜂窝网络下直接跳到隧道 App（对齐上游「如果是流量直接跳转」），
+        // 用户连完回来由 scenePhase 触发 afterReturnFromTunnel() 再判一次；
+        // 拉不起来就在面板里显示「无法打开所选隧道应用」。
+        if isOnCellular {
+            let opened = await openTunnelApp()
+            if !opened { tunnelJumpError = Self.tunnelJumpFailureText }
+        }
+    }
+
+    /// 图3 那句红字（上游原文）。
+    static let tunnelJumpFailureText = "无法打开所选隧道应用。请确认它已安装，并支持应用跳转链接。"
+
+    /// 拉起设置里选中的隧道 App。返回 false 表示 scheme 打不开（没装 / 不支持）。
+    @discardableResult
+    public func openTunnelApp() async -> Bool {
+        guard let url = tunnelJumpApp.jumpURL else { return false }
+        let opened = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            UIApplication.shared.open(url, options: [:]) { ok in continuation.resume(returning: ok) }
+        }
+        logger.log("[WrapPin] 隧道跳转 \(tunnelJumpApp.title)：\(opened ? "已拉起" : "打不开")",
+                   level: .info, tag: "tunnel")
+        if opened {
+            tunnelJumpError = nil
+            pendingReturnFromTunnel = true
+            TraceLog.step("隧道跳转：已拉起 \(tunnelJumpApp.title)，等待用户返回")
+        } else {
+            tunnelJumpError = Self.tunnelJumpFailureText
+            TraceLog.step("隧道跳转：\(tunnelJumpApp.title) 打不开（\(url.absoluteString)）")
+        }
+        return opened
+    }
+
+    /// 「安装 <App>」按钮。
+    public func installTunnelApp() {
+        guard let url = tunnelJumpApp.installURL else { return }
+        UIApplication.shared.open(url, options: [:], completionHandler: nil)
+    }
+
+    /// 从隧道 App 回到插件前台后调用：重探网关，通了就关面板。
+    ///
+    /// 只有真的跳过（pendingReturnFromTunnel）才检查，避免用户切个微信回来也触发。
+    public func afterReturnFromTunnel() async {
+        guard pendingReturnFromTunnel else { return }
+        pendingReturnFromTunnel = false
+        let probe = await tunnel.probeLoopbackGateway()
+        loopbackProbeText = probe.headline
+        logger.log("[WrapPin] 返回后复检：\(probe.headline)", level: .info, tag: "tunnel")
+        if probe.reachable {
+            tunnelJumpError = nil
+            showLoopbackPrompt = false
+        } else if !showLoopbackPrompt {
+            // 没连上：面板留着（蜂窝场景就是图2 的「请暂时关闭蜂窝网络」）
+            showLoopbackPrompt = true
+        }
     }
 
     /// 面板里的「重试检测」：重探网关，通了就自动关面板。

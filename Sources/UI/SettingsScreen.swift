@@ -68,6 +68,18 @@ public struct SettingsScreen: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section("隧道跳转") {
+                // v1.0.50：连不上时自动拉起哪个隧道 App（对齐上游 WrapPin 设置页）
+                Picker("应用", selection: $vm.tunnelJumpApp) {
+                    ForEach(TunnelJumpApp.allCases) { app in
+                        Text(app.title).tag(app)
+                    }
+                }
+                Text("此设置用于选择自动跳转的应用，不限制可使用的代理软件。其他代理或 VPN 软件只要已正确配置兼容的设备隧道，也可手动开启后直接使用。\n使用 Wi-Fi 时，若无法连接已配对的 iPhone，插件会打开 \(vm.tunnelJumpApp.title)；使用蜂窝网络时，会先走 \(vm.tunnelJumpApp.title) 建立隧道并返回的流程。若没有自动返回，请检查隧道后手动回到 Gnoix。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("地图与后台") {
                 Picker("地图样式", selection: $mapStyle) {
                     Text("标准").tag("standard")
@@ -128,6 +140,7 @@ public struct SettingsScreen: View {
         .onChange(of: hostName) { vm.setString($0, for: "wrappin.host.name") }
         .onChange(of: linkKind) { vm.setString($0.rawValue, for: "wrappin.link.kind") }
         .onChange(of: mapStyle) { vm.setString($0, for: "wrappin.mapStyle") }
+        .onChange(of: vm.tunnelJumpApp) { vm.setString($0.rawValue, for: TunnelJumpApp.preferencesKey) }
         .confirmationDialog("清空收藏、历史、路线与最近搜索？", isPresented: $showingClearConfirm, titleVisibility: .visible) {
             Button("清空", role: .destructive) {
                 vm.clearSavedData()
@@ -142,5 +155,6 @@ public struct SettingsScreen: View {
         let stored = DeviceLinkKind(rawValue: vm.string(for: "wrappin.link.kind"))
         linkKind = (stored == .dvt) ? .dvt : .rsd
         mapStyle = vm.string(for: "wrappin.mapStyle").isEmpty ? "standard" : vm.string(for: "wrappin.mapStyle")
+        vm.tunnelJumpApp = TunnelJumpApp.stored(vm.string(for: TunnelJumpApp.preferencesKey))
     }
 }

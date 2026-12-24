@@ -31,6 +31,8 @@ public struct RootView: View {
 
     @FocusState private var isSearchFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// v1.0.50：从隧道 App 回到前台时复检网关（用户点了「跳转」出去再回来）
+    @Environment(\.scenePhase) private var scenePhase
 
     // 底部卡片三档
     @State private var dockPosition: DockPosition = .medium
@@ -96,6 +98,11 @@ public struct RootView: View {
             }
             // 离开失败态就允许下一次错误重新弹条
             dismissedError = nil
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // v1.0.50：用户被跳到隧道 App 再回来，回前台时复检一次 10.7.0.1
+            guard phase == .active else { return }
+            Task { await vm.afterReturnFromTunnel() }
         }
     }
 
@@ -993,97 +1000,146 @@ public struct RootView: View {
 
     // MARK: 回环 VPN 提示
 
-    /// 宿主「回环 VPN · LocalDevVPN」没开时的提示面板（v1.0.49 重新加回来）。
+    /// 宿主「回环 VPN · LocalDevVPN」没开时的提示面板（v1.0.49 恢复，v1.0.50 加隧道跳转）。
     ///
     /// v1.0.35 有过这块，v1.0.41 把「回环通道体检」整段删掉时一起没了 ——
     /// 之后用户点开始模拟只会看到顶部一条「三个地址都试过了」的红字，
     /// 不知道该去宿主里把那个开关打开。这里只恢复**提示**，不恢复
     /// 「启动回环通道」（那套要拉起宿主扩展，失败时会 abort 宿主，已确认不可用）。
+    ///
+    /// v1.0.50 按上游三张图补了三种状态：
+    ///   1. 蜂窝网络：标题「请暂时关闭蜂窝网络」，会话失败时已自动跳到所选隧道 App；
+    ///   2. 跳过去回来仍不通：面板留着，让用户先关蜂窝再重试；
+    ///   3. scheme 打不开：「无法打开所选隧道应用…」红字 + 「安装 <App>」。
     private var loopbackPromptSheet: some View {
-        VStack(spacing: 0) {
-            Capsule()
-                .fill(.secondary.opacity(0.45))
-                .frame(width: 38, height: 5)
-                .padding(.top, 8)
+        ScrollView {
+            VStack(spacing: 0) {
+                Capsule()
+                    .fill(.secondary.opacity(0.45))
+                    .frame(width: 38, height: 5)
+                    .padding(.top, 8)
 
-            Spacer(minLength: 16)
+                Spacer(minLength: 16)
 
-            ZStack {
-                Circle()
-                    .fill(
-                        LinearGradient(colors: [Color(red: 0.36, green: 0.55, blue: 1.0),
-                                                Color(red: 0.20, green: 0.40, blue: 0.95)],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing)
-                    )
-                    .frame(width: 72, height: 72)
-                Image(systemName: vm.isOnCellular ? "antenna.radiowaves.left.and.right" : "network")
-                    .font(.system(size: 28, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
-
-            Text(vm.isOnCellular ? "当前在蜂窝网络" : "需要打开回环 VPN")
-                .font(.system(size: 21, weight: .semibold))
-                .padding(.top, 16)
-
-            Text(
-                vm.isOnCellular
-                    ? "插件要经 \(TunnelController.loopbackGateway) 访问本机 iPhone 的 62078 / 49152 端口，蜂窝网络下通常连不上。\n请先连上 Wi-Fi，并在 Gnoix 里打开「回环 VPN · LocalDevVPN」，等它握手完成后再点「重试检测」。"
-                    : "插件要经 \(TunnelController.loopbackGateway) 访问本机 iPhone 的 62078 / 49152 端口。\n请在 Gnoix 里打开「回环 VPN · LocalDevVPN」开关，等它握手完成后再点「重试检测」。"
-            )
-            .font(.system(size: 13.5))
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 26)
-            .padding(.top, 10)
-
-            HStack(spacing: 8) {
-                if vm.isCheckingLoopback {
-                    ProgressView().scaleEffect(0.8)
-                } else {
-                    Image(systemName: "dot.radiowaves.left.and.right")
-                        .font(.system(size: 12))
+                ZStack {
+                    Circle()
+                        .fill(
+                            LinearGradient(colors: [Color(red: 0.36, green: 0.55, blue: 1.0),
+                                                    Color(red: 0.20, green: 0.40, blue: 0.95)],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing)
+                        )
+                        .frame(width: 72, height: 72)
+                    Image(systemName: vm.isOnCellular ? "antenna.radiowaves.left.and.right" : "network")
+                        .font(.system(size: 28, weight: .semibold))
+                        .foregroundStyle(.white)
                 }
-                Text(vm.loopbackProbeText.isEmpty ? "尚未检测" : vm.loopbackProbeText)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .multilineTextAlignment(.leading)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.horizontal, 14)
-            .frame(minHeight: 40)
-            .background(Color.primary.opacity(0.07), in: Capsule())
-            .padding(.horizontal, 22)
-            .padding(.top, 18)
 
-            Spacer(minLength: 16)
+                Text(vm.isOnCellular ? "请暂时关闭蜂窝网络" : "需要打开回环 VPN")
+                    .font(.system(size: 21, weight: .semibold))
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 16)
 
-            VStack(spacing: 10) {
-                Button {
-                    Task { await vm.retryLoopbackGateway() }
-                } label: {
-                    Text(vm.isCheckingLoopback ? "正在检测…" : "重试检测")
-                        .frame(maxWidth: .infinity)
-                }
-                .wrapPinPrimaryButton(tint: .blue)
-                .disabled(vm.isCheckingLoopback)
-
-                Button {
-                    openSystemVPNSettings()
-                } label: {
-                    Text("打开系统 VPN 设置").frame(maxWidth: .infinity)
-                }
-                .wrapPinSecondaryButton()
-
-                Button("先关掉") { vm.showLoopbackPrompt = false }
-                    .buttonStyle(.plain)
-                    .font(.footnote)
+                Text(loopbackPromptDetail)
+                    .font(.system(size: 13.5))
                     .foregroundStyle(.secondary)
-                    .frame(minHeight: 32)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 26)
+                    .padding(.top, 10)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                // 图3：跳不起来时的红字（上游原文）
+                if let error = vm.tunnelJumpError {
+                    Text(error)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.red)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 26)
+                        .padding(.top, 12)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .transition(.opacity)
+                }
+
+                HStack(spacing: 8) {
+                    if vm.isCheckingLoopback {
+                        ProgressView().scaleEffect(0.8)
+                    } else {
+                        Image(systemName: "dot.radiowaves.left.and.right")
+                            .font(.system(size: 12))
+                    }
+                    Text(vm.loopbackProbeText.isEmpty ? "尚未检测" : vm.loopbackProbeText)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 14)
+                .frame(minHeight: 40)
+                .background(Color.primary.opacity(0.07), in: Capsule())
+                .padding(.horizontal, 22)
+                .padding(.top, 18)
+
+                Spacer(minLength: 16)
+
+                VStack(spacing: 10) {
+                    Button {
+                        Task { await vm.retryLoopbackGateway() }
+                    } label: {
+                        Text(vm.isCheckingLoopback ? "正在检测…" : "重新检查")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .wrapPinPrimaryButton(tint: .blue)
+                    .disabled(vm.isCheckingLoopback)
+
+                    // 手动再跳一次（蜂窝场景第一次已经自动跳过了）
+                    Button {
+                        Task { await vm.openTunnelApp() }
+                    } label: {
+                        Text("打开 \(vm.tunnelJumpApp.title)").frame(maxWidth: .infinity)
+                    }
+                    .wrapPinSecondaryButton()
+
+                    // 图3：只有真的打不开才出现「安装 X」
+                    if vm.tunnelJumpError != nil {
+                        Button {
+                            vm.installTunnelApp()
+                        } label: {
+                            Text("安装 \(vm.tunnelJumpApp.title)").frame(maxWidth: .infinity)
+                        }
+                        .wrapPinSecondaryButton(tint: .blue)
+                    }
+
+                    Button {
+                        openSystemVPNSettings()
+                    } label: {
+                        Text("打开系统 VPN 设置").frame(maxWidth: .infinity)
+                    }
+                    .wrapPinSecondaryButton()
+
+                    Button("先关掉") { vm.showLoopbackPrompt = false }
+                        .buttonStyle(.plain)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .frame(minHeight: 32)
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 16)
             }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 16)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: vm.tunnelJumpError)
         }
         .presentationDetents([.medium, .large])
+    }
+
+    /// 面板正文：蜂窝（图2）与 Wi-Fi 两种说法，都点名用户选的那个隧道 App。
+    private var loopbackPromptDetail: String {
+        let gateway = TunnelController.loopbackGateway
+        let app = vm.tunnelJumpApp.title
+        if vm.isOnCellular {
+            return "插件要经 \(gateway) 访问本机 iPhone 的 62078 / 49152 端口，蜂窝网络下通常连不通。\n"
+                + "请暂时关闭蜂窝网络并连上 Wi-Fi，再在 \(app) 里建立隧道，回到 Gnoix 后点「重新检查」。"
+        }
+        return "插件要经 \(gateway) 访问本机 iPhone 的 62078 / 49152 端口。\n"
+            + "请在 Gnoix 里打开「回环 VPN · LocalDevVPN」开关，或在 \(app) 里建立隧道，"
+            + "等握手完成后再点「重新检查」。"
     }
 
     private func openSystemVPNSettings() {
