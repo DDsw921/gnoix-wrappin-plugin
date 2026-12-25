@@ -1,0 +1,251 @@
+==============================================
+ WrapPinLocation → .gnoixplugin
+ 宿主契约版本: df1721a47e8ef39b04d91a8a9828fdfd04718ea0
+==============================================
+→ 复用已编好的契约层：/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/.ci/gnoix/build/Release-iphoneos/GnoixPluginKit.framework
+
+→ [3.5/4] 准备内嵌的全量版 IDevice（v1.0.52 重新启用，同 v1.0.47）
+  现有 IDevice 是精简版或不存在，从 v1.3.39 下载全量版…
+  IDevice = 9181072 字节（全量版应为 9181072），符号齐全
+
+→ [4/4] 编译插件 + 打包
+→ 清理 /Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/dist
+→ 编译 34 个源文件 → /Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/dist/WrapPinLocation.framework/WrapPinLocation
+  GnoixPluginKit = /Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/.ci/gnoix/build/Release-iphoneos/GnoixPluginKit.framework
+/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/Sources/Core/DTXSession.swift:500:13: warning: variable 'header' was never mutated; consider changing to 'let' constant
+498 | 
+499 |     private func readFrame() throws -> DTXFrame {
+500 |         var header = try recvExact(Int(DTXFrame.headerSize))
+    |             `- warning: variable 'header' was never mutated; consider changing to 'let' constant
+501 |         guard dtxReadU32(header, 0) == DTXFrame.magic else {
+502 |             let got = dtxReadU32(header, 0)
+
+/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/Sources/Core/LocationSession.swift:233:25: warning: capture of 'link' with non-sendable type 'any DeviceLink' in a '@Sendable' closure
+231 |                 var failure: String?
+232 |                 do {
+233 |                     try link.clearLocation()
+    |                         `- warning: capture of 'link' with non-sendable type 'any DeviceLink' in a '@Sendable' closure
+234 |                 } catch {
+235 |                     failure = error.localizedDescription
+
+/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/Sources/Core/DeviceLink.swift:12:17: note: protocol 'DeviceLink' does not conform to the 'Sendable' protocol
+ 10 | import Darwin
+ 11 | 
+ 12 | public protocol DeviceLink: AnyObject {
+    |                 `- note: protocol 'DeviceLink' does not conform to the 'Sendable' protocol
+ 13 |     var kind: DeviceLinkKind { get }
+ 14 |     var isConnected: Bool { get }
+
+/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/Sources/Core/LocationSession.swift:346:25: warning: capture of 'link' with non-sendable type 'AutoDeviceLink' in a '@Sendable' closure
+344 |                 do {
+345 |                     // 端口由 AutoDeviceLink 按实际链路决定（DVT→49152，其余→62078）
+346 |                     try link.connect(pairing: pairing.data,
+    |                         `- warning: capture of 'link' with non-sendable type 'AutoDeviceLink' in a '@Sendable' closure
+347 |                                      host: TunnelController.selfHost,
+348 |                                      port: TunnelController.lockdownPort,
+
+/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/Sources/Core/DeviceLink.swift:104:20: note: class 'AutoDeviceLink' does not conform to the 'Sendable' protocol
+102 | /// 与其让用户去设置页里猜，不如按「偏好 → 其余」的顺序逐个真连一次，
+103 | /// 第一个连通的就留下，全失败时把每条路径的具体错误一起报出来。
+104 | public final class AutoDeviceLink: DeviceLink {
+    |                    `- note: class 'AutoDeviceLink' does not conform to the 'Sendable' protocol
+105 | 
+106 |     /// 与 TunnelController 里保持一致；这里写成常量是因为 connect 跑在后台线程，
+
+/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/Sources/Core/LocationSession.swift:346:47: warning: capture of 'pairing' with non-sendable type 'PairingRecord' in a '@Sendable' closure
+344 |                 do {
+345 |                     // 端口由 AutoDeviceLink 按实际链路决定（DVT→49152，其余→62078）
+346 |                     try link.connect(pairing: pairing.data,
+    |                                               `- warning: capture of 'pairing' with non-sendable type 'PairingRecord' in a '@Sendable' closure
+347 |                                      host: TunnelController.selfHost,
+348 |                                      port: TunnelController.lockdownPort,
+
+/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/Sources/Core/PairingStore.swift:19:15: note: consider making struct 'PairingRecord' conform to the 'Sendable' protocol
+ 17 | import GnoixPluginKit
+ 18 | 
+ 19 | public struct PairingRecord: Equatable {
+    |               `- note: consider making struct 'PairingRecord' conform to the 'Sendable' protocol
+ 20 |     public var data: Data
+ 21 |     public var importedAt: Date
+
+/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/Sources/Core/LocationSession.swift:347:61: warning: main actor-isolated static property 'selfHost' can not be referenced from a Sendable closure; this is an error in the Swift 6 language mode
+345 |                     // 端口由 AutoDeviceLink 按实际链路决定（DVT→49152，其余→62078）
+346 |                     try link.connect(pairing: pairing.data,
+347 |                                      host: TunnelController.selfHost,
+    |                                                             `- warning: main actor-isolated static property 'selfHost' can not be referenced from a Sendable closure; this is an error in the Swift 6 language mode
+348 |                                      port: TunnelController.lockdownPort,
+349 |                                      hostname: hostname)
+
+/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/Sources/Core/TunnelController.swift:55:23: note: static property declared here
+ 53 | 
+ 54 |     /// 自连地址：设备就是本机，直连 127.0.0.1 是理论最短路径。
+ 55 |     public static let selfHost = "127.0.0.1"
+    |                       `- note: static property declared here
+ 56 | 
+ 57 |     /// 宿主回环 VPN（LocalDevVPN / utun）的网关地址。
+
+/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/Sources/Core/LocationSession.swift:348:61: warning: main actor-isolated static property 'lockdownPort' can not be referenced from a Sendable closure; this is an error in the Swift 6 language mode
+346 |                     try link.connect(pairing: pairing.data,
+347 |                                      host: TunnelController.selfHost,
+348 |                                      port: TunnelController.lockdownPort,
+    |                                                             `- warning: main actor-isolated static property 'lockdownPort' can not be referenced from a Sendable closure; this is an error in the Swift 6 language mode
+349 |                                      hostname: hostname)
+350 |                     continuation.resume()
+
+/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/Sources/Core/TunnelController.swift:52:23: note: static property declared here
+ 50 |     /// 设备侧 RSD / remoted 端口。
+ 51 |     public static let remotePairingPort: UInt16 = 49_152
+ 52 |     public static let lockdownPort: UInt16 = 62_078
+    |                       `- note: static property declared here
+ 53 | 
+ 54 |     /// 自连地址：设备就是本机，直连 127.0.0.1 是理论最短路径。
+
+/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/Sources/Core/TunnelController.swift:86:27: warning: expression is 'async' but is not marked with 'await'; this is an error in the Swift 6 language mode
+ 84 |         let result = await Task.detached(priority: .userInitiated) { () -> (Bool, Bool, String) in
+ 85 |             // 先看宿主回环 VPN 在不在（RSD 走这条路才通），再看纯回环。
+ 86 |             let gateway = LinkProbe.canConnect(host: TunnelController.loopbackGateway,
+    |                           |                          `- note: property access is 'async'
+    |                           `- warning: expression is 'async' but is not marked with 'await'; this is an error in the Swift 6 language mode
+ 87 |                                                port: 49_152, timeout: 0.6)
+ 88 |             let loop = LinkProbe.canConnect(host: "127.0.0.1", port: 49_152, timeout: 0.4)
+
+/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/Sources/Core/TunnelController.swift:129:51: warning: main actor-isolated static property 'loopbackGateway' can not be referenced from a nonisolated context; this is an error in the Swift 6 language mode
+ 60 |     /// 只有这条 TUN 上的地址能真正建起 RSD 隧道。宿主没开 VPN 时这里不可达，
+ 61 |     /// 预检会超时并自动跳到后面的候选 —— 所以它只是一个「先试试」的地址，不是闸门。
+ 62 |     public static let loopbackGateway = "10.7.0.1"
+    |                       `- note: static property declared here
+ 63 | 
+ 64 |     private let preferences: GnoixPreferencesProviding
+    :
+127 |         public var headline: String {
+128 |             if reachable {
+129 |                 return "网关 \(TunnelController.loopbackGateway) 可连（62078 \(lockdownOK ? "通" : "不通") · 49152 \(rsdOK ? "通" : "不通")）"
+    |                                               `- warning: main actor-isolated static property 'loopbackGateway' can not be referenced from a nonisolated context; this is an error in the Swift 6 language mode
+130 |             }
+131 |             return "网关 \(TunnelController.loopbackGateway) 不可连：\(reason)"
+
+/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/Sources/Core/TunnelController.swift:131:47: warning: main actor-isolated static property 'loopbackGateway' can not be referenced from a nonisolated context; this is an error in the Swift 6 language mode
+ 60 |     /// 只有这条 TUN 上的地址能真正建起 RSD 隧道。宿主没开 VPN 时这里不可达，
+ 61 |     /// 预检会超时并自动跳到后面的候选 —— 所以它只是一个「先试试」的地址，不是闸门。
+ 62 |     public static let loopbackGateway = "10.7.0.1"
+    |                       `- note: static property declared here
+ 63 | 
+ 64 |     private let preferences: GnoixPreferencesProviding
+    :
+129 |                 return "网关 \(TunnelController.loopbackGateway) 可连（62078 \(lockdownOK ? "通" : "不通") · 49152 \(rsdOK ? "通" : "不通")）"
+130 |             }
+131 |             return "网关 \(TunnelController.loopbackGateway) 不可连：\(reason)"
+    |                                           `- warning: main actor-isolated static property 'loopbackGateway' can not be referenced from a nonisolated context; this is an error in the Swift 6 language mode
+132 |         }
+133 |     }
+
+/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/Sources/Core/UserLocationProvider.swift:67:27: warning: capture of 'self' with non-sendable type 'UserLocationProvider?' in a '@Sendable' closure
+ 16 | import CoreLocation
+ 17 | 
+ 18 | public final class UserLocationProvider: NSObject, ObservableObject {
+    |                    `- note: class 'UserLocationProvider' does not conform to the 'Sendable' protocol
+ 19 | 
+ 20 |     @Published public private(set) var coordinate: CLLocationCoordinate2D?
+    :
+ 65 |             manager.requestLocation()
+ 66 |             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+ 67 |                 guard let self, let pending = self.refreshContinuation else { return }
+    |                           `- warning: capture of 'self' with non-sendable type 'UserLocationProvider?' in a '@Sendable' closure
+ 68 |                 self.refreshContinuation = nil
+ 69 |                 pending.resume(returning: self.coordinate)
+
+/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/Sources/UI/SettingsScreen.swift:136:10: warning: 'onChange(of:perform:)' was deprecated in iOS 17.0: Use `onChange` with a two or zero parameter action closure instead.
+134 |         .navigationBarTitleDisplayMode(.inline)
+135 |         .onAppear(perform: load)
+136 |         .onChange(of: vm.coordinateMode) { _ in vm.persistPreferences() }
+    |          `- warning: 'onChange(of:perform:)' was deprecated in iOS 17.0: Use `onChange` with a two or zero parameter action closure instead.
+137 |         .onChange(of: vm.scope) { _ in vm.persistPreferences() }
+138 |         .onChange(of: vm.keepAliveEnabled) { _ in vm.persistPreferences() }
+
+/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/Sources/UI/SettingsScreen.swift:137:10: warning: 'onChange(of:perform:)' was deprecated in iOS 17.0: Use `onChange` with a two or zero parameter action closure instead.
+135 |         .onAppear(perform: load)
+136 |         .onChange(of: vm.coordinateMode) { _ in vm.persistPreferences() }
+137 |         .onChange(of: vm.scope) { _ in vm.persistPreferences() }
+    |          `- warning: 'onChange(of:perform:)' was deprecated in iOS 17.0: Use `onChange` with a two or zero parameter action closure instead.
+138 |         .onChange(of: vm.keepAliveEnabled) { _ in vm.persistPreferences() }
+139 |         .onChange(of: geoapifyKey) { vm.setString($0, for: "wrappin.geoapify.key") }
+
+/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/Sources/UI/SettingsScreen.swift:138:10: warning: 'onChange(of:perform:)' was deprecated in iOS 17.0: Use `onChange` with a two or zero parameter action closure instead.
+136 |         .onChange(of: vm.coordinateMode) { _ in vm.persistPreferences() }
+137 |         .onChange(of: vm.scope) { _ in vm.persistPreferences() }
+138 |         .onChange(of: vm.keepAliveEnabled) { _ in vm.persistPreferences() }
+    |          `- warning: 'onChange(of:perform:)' was deprecated in iOS 17.0: Use `onChange` with a two or zero parameter action closure instead.
+139 |         .onChange(of: geoapifyKey) { vm.setString($0, for: "wrappin.geoapify.key") }
+140 |         .onChange(of: hostName) { vm.setString($0, for: "wrappin.host.name") }
+
+/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/Sources/UI/SettingsScreen.swift:139:10: warning: 'onChange(of:perform:)' was deprecated in iOS 17.0: Use `onChange` with a two or zero parameter action closure instead.
+137 |         .onChange(of: vm.scope) { _ in vm.persistPreferences() }
+138 |         .onChange(of: vm.keepAliveEnabled) { _ in vm.persistPreferences() }
+139 |         .onChange(of: geoapifyKey) { vm.setString($0, for: "wrappin.geoapify.key") }
+    |          `- warning: 'onChange(of:perform:)' was deprecated in iOS 17.0: Use `onChange` with a two or zero parameter action closure instead.
+140 |         .onChange(of: hostName) { vm.setString($0, for: "wrappin.host.name") }
+141 |         .onChange(of: linkKind) { vm.setString($0.rawValue, for: "wrappin.link.kind") }
+
+/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/Sources/UI/SettingsScreen.swift:140:10: warning: 'onChange(of:perform:)' was deprecated in iOS 17.0: Use `onChange` with a two or zero parameter action closure instead.
+138 |         .onChange(of: vm.keepAliveEnabled) { _ in vm.persistPreferences() }
+139 |         .onChange(of: geoapifyKey) { vm.setString($0, for: "wrappin.geoapify.key") }
+140 |         .onChange(of: hostName) { vm.setString($0, for: "wrappin.host.name") }
+    |          `- warning: 'onChange(of:perform:)' was deprecated in iOS 17.0: Use `onChange` with a two or zero parameter action closure instead.
+141 |         .onChange(of: linkKind) { vm.setString($0.rawValue, for: "wrappin.link.kind") }
+142 |         .onChange(of: mapStyle) { vm.setString($0, for: "wrappin.mapStyle") }
+
+/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/Sources/UI/SettingsScreen.swift:141:10: warning: 'onChange(of:perform:)' was deprecated in iOS 17.0: Use `onChange` with a two or zero parameter action closure instead.
+139 |         .onChange(of: geoapifyKey) { vm.setString($0, for: "wrappin.geoapify.key") }
+140 |         .onChange(of: hostName) { vm.setString($0, for: "wrappin.host.name") }
+141 |         .onChange(of: linkKind) { vm.setString($0.rawValue, for: "wrappin.link.kind") }
+    |          `- warning: 'onChange(of:perform:)' was deprecated in iOS 17.0: Use `onChange` with a two or zero parameter action closure instead.
+142 |         .onChange(of: mapStyle) { vm.setString($0, for: "wrappin.mapStyle") }
+143 |         .onChange(of: vm.tunnelJumpApp) { vm.setString($0.rawValue, for: TunnelJumpApp.preferencesKey) }
+
+/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/Sources/UI/SettingsScreen.swift:142:10: warning: 'onChange(of:perform:)' was deprecated in iOS 17.0: Use `onChange` with a two or zero parameter action closure instead.
+140 |         .onChange(of: hostName) { vm.setString($0, for: "wrappin.host.name") }
+141 |         .onChange(of: linkKind) { vm.setString($0.rawValue, for: "wrappin.link.kind") }
+142 |         .onChange(of: mapStyle) { vm.setString($0, for: "wrappin.mapStyle") }
+    |          `- warning: 'onChange(of:perform:)' was deprecated in iOS 17.0: Use `onChange` with a two or zero parameter action closure instead.
+143 |         .onChange(of: vm.tunnelJumpApp) { vm.setString($0.rawValue, for: TunnelJumpApp.preferencesKey) }
+144 |         .confirmationDialog("清空收藏、历史、路线与最近搜索？", isPresented: $showingClearConfirm, titleVisibility: .visible) {
+
+/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/Sources/UI/SettingsScreen.swift:143:10: warning: 'onChange(of:perform:)' was deprecated in iOS 17.0: Use `onChange` with a two or zero parameter action closure instead.
+141 |         .onChange(of: linkKind) { vm.setString($0.rawValue, for: "wrappin.link.kind") }
+142 |         .onChange(of: mapStyle) { vm.setString($0, for: "wrappin.mapStyle") }
+143 |         .onChange(of: vm.tunnelJumpApp) { vm.setString($0.rawValue, for: TunnelJumpApp.preferencesKey) }
+    |          `- warning: 'onChange(of:perform:)' was deprecated in iOS 17.0: Use `onChange` with a two or zero parameter action closure instead.
+144 |         .confirmationDialog("清空收藏、历史、路线与最近搜索？", isPresented: $showingClearConfirm, titleVisibility: .visible) {
+145 |             Button("清空", role: .destructive) {
+ld: warning: -undefined dynamic_lookup is deprecated on iOS
+→ 写入 Info.plist
+→ 已内嵌 WrapIDevice.framework（9271088 字节）
+→ ad-hoc 签名（宿主加载时会用同源证书重新签名）
+→ 校验产物
+/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/dist/WrapPinLocation.framework/WrapPinLocation:
+	@rpath/WrapPinLocation.framework/WrapPinLocation (compatibility version 0.0.0, current version 0.0.0)
+	@rpath/GnoixPluginKit.framework/GnoixPluginKit (compatibility version 1.0.0, current version 1.0.0)
+	/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1351.0.0)
+	/System/Library/Frameworks/CFNetwork.framework/CFNetwork (compatibility version 1.0.0, current version 3826.255.131)
+	/System/Library/Frameworks/Combine.framework/Combine (compatibility version 1.0.0, current version 3022.0.0)
+	/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation (compatibility version 150.0.0, current version 3502.0.0)
+	/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics (compatibility version 64.0.0, current version 1889.5.3)
+	/System/Library/Frameworks/CoreLocation.framework/CoreLocation (compatibility version 1.0.0, current version 2964.0.4)
+	/System/Library/Frameworks/CoreTransferable.framework/CoreTransferable (compatibility version 1.0.0, current version 1.0.0)
+	/System/Library/Frameworks/CryptoKit.framework/CryptoKit (compatibility version 1.0.0, current version 1.0.0)
+	/System/Library/Frameworks/Foundation.framework/Foundation (compatibility version 300.0.0, current version 3502.0.0)
+
+✓ 完成：/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/dist/WrapPinLocation.framework
+  下一步：./Build/package.sh  生成可安装的 .gnoixplugin
+→ 组装 /Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/dist/WrapPinLocation.gnoixplugin
+→ 自检 manifest
+✓ wrappin.location v1.0.52 apiVersion=1 entry=WrapPinLocationPlugin
+→ 打包 zip（可选，便于传文件）
+
+✓ 完成：/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/dist/WrapPinLocation.gnoixplugin
+  安装：Gnoix → 插件管理 → 导入 WrapPinLocation.gnoixplugin（分发证书模式需要「内嵌插件并重签安装」）
+
+==============================================
+ 产物：/Users/runner/work/gnoix-wrappin-plugin/gnoix-wrappin-plugin/dist/WrapPinLocation.gnoixplugin.zip
+==============================================
+exit=0
