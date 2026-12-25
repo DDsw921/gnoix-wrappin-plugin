@@ -224,6 +224,17 @@ public final class IDeviceFFI {
 
         var log: [String] = []
 
+        // v1.0.52：先把「插件自带的那份」是否到位说清楚 —— 否则诊断里只会看到
+        // 宿主那份报「缺少隧道必需符号」，看不出是打包时漏了全量版 IDevice。
+        let bundled = Self.candidatePaths.prefix(2).first { FileManager.default.fileExists(atPath: $0) }
+        if let bundled {
+            let attrs = try? FileManager.default.attributesOfItem(atPath: bundled)
+            let size = (attrs?[.size] as? Int) ?? 0
+            log.append("插件自带 IDevice：\(bundled)（\(size) 字节）")
+        } else {
+            log.append("插件自带 IDevice：未内嵌（打包时没拿到全量版，宿主 v1.3.40 的精简版不可用）")
+        }
+
         // 候选顺序：宿主内嵌位置（与宿主自己 SideFFI 的取法一致）→ @rpath → 相对路径
         for path in Self.candidatePaths {
             // 关键：必须用 RTLD_LAZY | RTLD_LOCAL。
@@ -273,6 +284,21 @@ public final class IDeviceFFI {
 
     private static var candidatePaths: [String] {
         var paths: [String] = []
+
+        // v1.0.52（同 v1.0.47）：先试插件自带的那份 IDevice。
+        // 宿主 v1.3.40 把 Frameworks/IDevice.framework 换成 3.4MB 的精简构建（导出 28785 → 101），
+        // rp_pairing_file_from_bytes / rp_pairing_file_to_bytes / adapter_connect / rsd_get_services
+        // 全部消失 —— 真机诊断就是「IDevice.framework 符号不可用 → 所有链路都连不上」。
+        // 打包时把 v1.3.39 的全量版（9.18MB）改名 WrapIDevice 塞进插件；
+        // 不改名的话 install name 与宿主那份相同，dyld 会直接返回已加载的精简镜像。
+        //   外部安装模式：<Plugin>.framework/Frameworks/WrapIDevice.framework/WrapIDevice
+        //   内嵌安装模式：宿主会把私有依赖展平到 Gnoix.app/Frameworks/（嵌套目录被删）
+        let pluginBundle = Bundle(for: IDeviceFFI.self)
+        paths.append(pluginBundle.bundleURL
+            .appendingPathComponent("Frameworks/WrapIDevice.framework/WrapIDevice").path)
+        paths.append(Bundle.main.bundleURL
+            .appendingPathComponent("Frameworks/WrapIDevice.framework/WrapIDevice").path)
+
         // 与宿主 Gnoix/AutoSign/Services/SideFFI.swift 完全一致的取法
         paths.append(Bundle.main.bundleURL
             .appendingPathComponent("Frameworks/IDevice.framework/IDevice").path)

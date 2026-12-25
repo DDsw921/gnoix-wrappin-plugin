@@ -80,8 +80,36 @@ else
 fi
 
 echo
+echo "→ [3.5/4] 准备内嵌的全量版 IDevice（v1.0.52 重新启用，同 v1.0.47）"
+# 宿主 v1.3.40 起 IDevice.framework 被精简（导出 28785 → 101），rp_pairing_file_from_bytes /
+# rp_pairing_file_to_bytes / adapter_connect / rsd_get_services 全部消失，插件在真机上
+# 只能报「IDevice.framework 符号不可用 → 所有链路都连不上」。所以从 v1.3.39 拿一份全量版内嵌。
+IDEVICE_BIN="$WORK/Frameworks/IDevice.framework/IDevice"
+is_full_idevice() {
+  [[ -f "$1" ]] && grep -aq "adapter_connect" "$1" && grep -aq "rp_pairing_file_from_bytes" "$1"
+}
+if ! is_full_idevice "$IDEVICE_BIN"; then
+  mkdir -p "$WORK/Frameworks/IDevice.framework"
+  echo "  现有 IDevice 是精简版或不存在，从 v1.3.39 下载全量版…"
+  for url in \
+    "https://raw.githubusercontent.com/oilycn/Gnoix/v1.3.39/Frameworks/IDevice.framework/IDevice" \
+    "https://github.com/oilycn/Gnoix/raw/v1.3.39/Frameworks/IDevice.framework/IDevice"
+  do
+    curl -fsSL --retry 3 --max-time 300 "$url" -o "$IDEVICE_BIN" && is_full_idevice "$IDEVICE_BIN" && break
+    rm -f "$IDEVICE_BIN"
+  done
+fi
+if is_full_idevice "$IDEVICE_BIN"; then
+  echo "  IDevice = $(stat -f%z "$IDEVICE_BIN") 字节（全量版应为 9181072），符号齐全"
+  GNOIX_IDEVICE_ARG="$IDEVICE_BIN"
+else
+  echo "  ⚠ 没拿到全量版 IDevice，插件将只能依赖宿主那份（v1.3.40 上不可用）"
+  GNOIX_IDEVICE_ARG=""
+fi
+
+echo
 echo "→ [4/4] 编译插件 + 打包"
-GNOIX_PLUGINKIT="$FW_DIR" "$ROOT/Build/build.sh"
+GNOIX_PLUGINKIT="$FW_DIR" GNOIX_IDEVICE="$GNOIX_IDEVICE_ARG" "$ROOT/Build/build.sh"
 "$ROOT/Build/package.sh"
 
 echo
